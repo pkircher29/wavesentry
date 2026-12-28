@@ -34,6 +34,8 @@ let clipTimerR = null;
 // Library state
 let lastRecordingState = 'idle';
 let allRecordings = [];
+const TRACKS_PER_PAGE = 50;
+let vaultPage = 0;
 let activeFilter = 'all'; // 'all', 'favorites', 'eligible'
 let activeTrack = null;
 let activeExportFilename = null;
@@ -408,7 +410,13 @@ function connectWebSocket() {
           document.getElementById('record-size').textContent = formatBytes(msg.data.sizeBytes);
           break;
         case 'recording_complete':
-          showMessage(`Saved owned recording: ${msg.data.filename}`);
+          if (msg.data.track) {
+            allRecordings = allRecordings.filter(rec => rec.filename !== msg.data.filename);
+            allRecordings.unshift(msg.data.track);
+            allRecordings.sort((a, b) => b.createdAt - a.createdAt);
+            renderRecordingsList();
+          }
+          showMessage('Saved ' + msg.data.filename);
           break;
         case 'error':
           showMessage(msg.data && msg.data.message ? msg.data.message : 'Audio operation failed', true);
@@ -475,9 +483,25 @@ function updateStatus(status) {
     renderAnalyzerFrame(0, 0, latestSpectrum, false);
   }
 
+  monitorBtn.disabled = status.recording;
+  document.getElementById('refresh-devices-btn').disabled = status.recording;
+  for (const id of ['recording-artist', 'recording-title', 'auto-split-toggle', 'silence-threshold', 'silence-duration']) {
+    document.getElementById(id).disabled = status.recording;
+  }
+  if (status.recording && status.recordingState !== 'finalizing') {
+    autoSplitToggle.checked = status.autoSplitEnabled;
+    autoSplitSliders.classList.toggle('collapsed', !status.autoSplitEnabled);
+    if (status.autoSplitEnabled) {
+      thresholdSlider.value = status.silenceThresholdDb;
+      thresholdVal.textContent = status.silenceThresholdDb + ' dB';
+      durationSlider.value = status.silenceDurationMs / 1000;
+      durationVal.textContent = Number(durationSlider.value).toFixed(1) + ' s';
+    }
+  }
   // Sync device select if backend has an active device
   const activeDevice = status.recordingDevice || status.monitoringDevice;
   const deviceSelect = document.getElementById('device-select');
+  deviceSelect.disabled = status.recording;
   if (activeDevice && deviceSelect && Array.from(deviceSelect.options).some(o => o.value === activeDevice)) {
     deviceSelect.value = activeDevice;
   }
@@ -574,6 +598,14 @@ function renderRecordingsList() {
     countBadge.textContent = `${filtered.length} ${filtered.length === 1 ? 'track' : 'tracks'}`;
   }
 
+  vaultPage = Math.max(0, Math.min(vaultPage, Math.ceil(filtered.length / TRACKS_PER_PAGE) - 1));
+  const first = vaultPage * TRACKS_PER_PAGE;
+  const last = Math.min(filtered.length, first + TRACKS_PER_PAGE);
+  document.getElementById('vault-pages').classList.toggle('hidden', filtered.length <= TRACKS_PER_PAGE);
+  document.getElementById('page-range').textContent = (first + 1) + '–' + last + ' of ' + filtered.length;
+  document.getElementById('page-newer').disabled = first === 0;
+  document.getElementById('page-older').disabled = last === filtered.length;
+
   if (filtered.length === 0) {
     const emptyMessage = query
       ? 'No matching recordings found'
@@ -603,7 +635,7 @@ function renderRecordingsList() {
   }
 
   list.innerHTML = '';
-  filtered.forEach(rec => {
+  filtered.slice(first, last).forEach(rec => {
     const isPlayingThis = activeTrack && activeTrack.filename === rec.filename;
     const item = document.createElement('div');
     item.className = `recording-item ${isPlayingThis ? 'active' : ''}`;
@@ -652,15 +684,16 @@ function renderRecordingsList() {
         ${tagsHtml ? `<div class="rec-tags-row">${tagsHtml}</div>` : ''}
       </div>
       <div class="rec-actions-col">
+        <button class="btn-rec-action export-btn" type="button" title="Export a copy" aria-label="Export ${escapeHtml(rec.title || rec.filename)}">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>
+          Export
+        </button>
         <button class="btn-rec-action rename-btn" type="button">Rename</button>
         <button class="btn-rec-action favorite-btn ${rec.favorite ? 'active' : ''}" type="button" title="${rec.favorite ? 'Remove from Favorites' : 'Mark as Favorite'}">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true"><path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z"/></svg>
         </button>
         <button class="btn-rec-action edit-meta-btn" type="button" title="Edit Metadata &amp; Tags">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34c-.39-.39-1.02-.39-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>
-        </button>
-        <button class="btn-rec-action export-btn" type="button" title="Export / Transcode">
-          <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>
         </button>
         <button class="btn-rec-action publish-btn" type="button" title="${publishTitle}" ${(!rec.publishEligible || !integrationStatus.breakWavePublishConfigured) ? 'disabled' : ''}>
           <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true"><path d="M9 16h6v-6h4l-7-7-7 7h4v6zm-4 2h14v2H5v-2z"/></svg>
@@ -785,6 +818,7 @@ document.querySelectorAll('.filter-chip').forEach(btn => {
     document.querySelectorAll('.filter-chip').forEach(b => b.classList.remove('active'));
     btn.classList.add('active');
     activeFilter = btn.dataset.filter || 'all';
+    vaultPage = 0;
     renderRecordingsList();
   });
 });
@@ -816,7 +850,7 @@ function playTrack(rec) {
 
   audio.src = `/recordings/${encodeURIComponent(rec.filename)}`;
   audio.playbackRate = parseFloat(playerSpeed.value) || 1.0;
-  audio.volume = (parseFloat(playerVolume.value) || 80) / 100;
+  audio.volume = Number(playerVolume.value) / 100;
   audio.play().catch(() => {});
   playIcon.classList.add('hidden');
   pauseIcon.classList.remove('hidden');
@@ -886,57 +920,143 @@ audio.addEventListener('ended', () => {
   pauseIcon.classList.add('hidden');
 });
 
-// Export Modal & Smart Bitrate State
-function syncExportBitrateAvailability() {
-  const checked = document.querySelector('input[name="export-format"]:checked');
-  const format = checked ? checked.value : 'mp3';
-  const isLossless = format === 'flac' || format === 'wav';
-  const bitrateSelect = document.getElementById('export-bitrate');
-  const losslessHint = document.getElementById('bitrate-lossless-hint');
-  if (bitrateSelect) bitrateSelect.disabled = isLossless;
-  if (losslessHint) losslessHint.classList.toggle('hidden', !isLossless);
+// Both the player and each vault row export a copy, never a metadata rename.
+const exportDialog = document.getElementById('export-modal');
+const exportForm = document.getElementById('export-form');
+const exportName = document.getElementById('export-name');
+const exportError = document.getElementById('export-error');
+const exportButton = document.getElementById('export-confirm-btn');
+const exportChoices = document.getElementById('export-choices');
+const exportBitrate = document.getElementById('export-bitrate');
+const exportLabel = window.waveSentry ? 'Save as…' : 'Download';
+let exporting = null;
+
+function exportSelection() {
+  return {
+    source: activeExportFilename, name: exportName.value,
+    format: exportForm.elements['export-format'].value, bitrate: exportBitrate.value
+  };
 }
 
-document.querySelectorAll('input[name="export-format"]').forEach(radio => {
-  radio.addEventListener('change', syncExportBitrateAvailability);
-});
+function showExportError(message = '') {
+  exportError.textContent = message;
+  exportError.hidden = !message;
+}
+
+function syncExportBitrateAvailability() {
+  const format = exportSelection().format;
+  const { ext, lossless } = ExportSettings.formats[format];
+  document.getElementById('export-extension').textContent = `.${ext}`;
+  document.getElementById('bitrate-selector-group').classList.toggle('hidden', !!lossless);
+  exportBitrate.disabled = !!exporting || !!lossless;
+  document.getElementById('export-format-hint').textContent = {
+    wav: 'Uncompressed PCM audio. Best for editing.',
+    flac: 'Lossless compression. Keeps the audio detail in a smaller file.',
+    mp3: 'Lossy compression. Compatible with most players.',
+    aac: 'AAC audio in an M4A file. Good for phones and tablets.',
+    ogg: 'Ogg Vorbis audio. A compressed format for compatible players.'
+  }[format];
+}
+
+function setExportBusy(busy) {
+  exportName.disabled = busy;
+  exportChoices.disabled = busy;
+  exportButton.disabled = busy;
+  exportButton.textContent = busy ? 'Exporting…' : exportLabel;
+  exportForm.setAttribute('aria-busy', String(busy));
+  syncExportBitrateAvailability();
+}
 
 function openExportModal(rec) {
+  if (exporting || exportDialog.open) return;
   activeExportFilename = rec.filename;
-  document.getElementById('export-target-filename').textContent = rec.title || rec.filename;
-  syncExportBitrateAvailability();
-  document.getElementById('export-modal').classList.remove('hidden');
+  document.getElementById('export-target-filename').textContent = rec.filename;
+  exportName.value = ExportSettings.suggestedName(rec);
+  showExportError();
+  setExportBusy(false);
+  exportDialog.showModal();
+  exportName.select();
 }
 
-document.getElementById('export-modal-close').addEventListener('click', () => {
-  document.getElementById('export-modal').classList.add('hidden');
+function cancelExport() {
+  if (exporting) {
+    exporting.abort();
+    window.waveSentry?.cancelExport();
+  }
+  exportDialog.close();
+}
+
+exportForm.addEventListener('input', () => showExportError());
+exportChoices.addEventListener('change', syncExportBitrateAvailability);
+exportName.addEventListener('change', () => {
+  exportName.value = exportName.value.trim().replace(/(?:\.(?:wav|flac|mp3|m4a|aac|ogg))+$/i, '');
 });
-document.getElementById('export-cancel-btn').addEventListener('click', () => {
-  document.getElementById('export-modal').classList.add('hidden');
+exportDialog.addEventListener('cancel', event => {
+  event.preventDefault();
+  cancelExport();
 });
+document.getElementById('export-modal-close').addEventListener('click', cancelExport);
+document.getElementById('export-cancel-btn').addEventListener('click', cancelExport);
 
-document.getElementById('export-confirm-btn').addEventListener('click', () => {
-  if (!activeExportFilename) return;
-  const format = document.querySelector('input[name="export-format"]:checked').value;
-  const bitrate = document.getElementById('export-bitrate').value;
+async function downloadExport(settings, output, signal) {
+  const { source, ...query } = settings;
+  const url = `/api/recordings/${encodeURIComponent(source)}/export?${new URLSearchParams(query)}`;
+  const response = await fetch(url, { signal });
+  if (!response.ok) {
+    const result = await response.json().catch(() => ({}));
+    throw new Error(result.error || 'Unable to export this recording.');
+  }
+  const blob = await response.blob();
+  signal.throwIfAborted();
+  if (!blob.size) throw new Error('No audio was exported.');
+  const link = document.createElement('a');
+  const href = URL.createObjectURL(blob);
+  link.href = href;
+  link.download = output.filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(href), 30000);
+}
 
-  const exportUrl = `/api/recordings/${encodeURIComponent(activeExportFilename)}/export?format=${format}&bitrate=${bitrate}`;
-
-  const a = document.createElement('a');
-  a.href = exportUrl;
-  a.download = `${activeExportFilename.replace(/\.[^/.]+$/, '')}.${format === 'aac' ? 'm4a' : format}`;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-
-  document.getElementById('export-modal').classList.add('hidden');
-  showMessage(`Started ${format.toUpperCase()} export for ${activeExportFilename}`);
+exportForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (!activeExportFilename || exporting) return;
+  const settings = exportSelection();
+  let output;
+  try {
+    output = ExportSettings.plan(settings);
+  } catch (error) {
+    showExportError(error.message);
+    exportName.focus();
+    return;
+  }
+  showExportError();
+  const task = new AbortController();
+  exporting = task;
+  setExportBusy(true);
+  try {
+    if (window.waveSentry) {
+      const result = await window.waveSentry.saveTrack(settings);
+      if (result.canceled || task.signal.aborted) return;
+      if (result.error) throw new Error(result.error);
+      showMessage(`Saved ${result.filename}`);
+    } else {
+      await downloadExport(settings, output, task.signal);
+      showMessage(`Download started for ${output.filename}`);
+    }
+    exportDialog.close();
+  } catch (error) {
+    if (!task.signal.aborted) showExportError(error.message || 'Export failed. Try again.');
+  } finally {
+    exporting = null;
+    setExportBusy(false);
+    if (exportDialog.open) exportName.focus();
+  }
 });
 
 document.getElementById('player-export-btn').addEventListener('click', () => {
-  if (activeTrack) {
-    openExportModal(activeTrack);
-  }
+  if (activeTrack) openExportModal(activeTrack);
 });
 
 // Metadata Modal
@@ -1080,7 +1200,15 @@ durationSlider.addEventListener('input', () => {
 });
 
 // Library search & refresh
-document.getElementById('library-search').addEventListener('input', renderRecordingsList);
+function goToVaultPage(page) {
+  vaultPage = page;
+  renderRecordingsList();
+  document.getElementById('recordings-list').scrollTop = 0;
+  document.querySelector('.library-wrapper').scrollTop = 0;
+}
+document.getElementById('page-newer').addEventListener('click', () => goToVaultPage(vaultPage - 1));
+document.getElementById('page-older').addEventListener('click', () => goToVaultPage(vaultPage + 1));
+document.getElementById('library-search').addEventListener('input', () => goToVaultPage(0));
 document.getElementById('refresh-library-btn').addEventListener('click', () => {
   if (ws && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify({ command: 'refresh_recordings' }));
@@ -1118,7 +1246,7 @@ recordBtn.addEventListener('click', toggleRecording);
 function toggleRecording() {
   const deviceSelect = document.getElementById('device-select');
   const selectedDevice = deviceSelect.value;
-  if (!selectedDevice || !ws || ws.readyState !== WebSocket.OPEN) return;
+  if (!ws || ws.readyState !== WebSocket.OPEN || (!selectedDevice && !currentStatus.recording)) return;
 
   if (currentStatus.recording) {
     ws.send(JSON.stringify({ command: 'stop_recording' }));
@@ -1165,6 +1293,9 @@ document.querySelectorAll('.modal-backdrop').forEach(backdrop => {
 
 // Global Keyboard Shortcuts
 window.addEventListener('keydown', (e) => {
+  if (exportDialog.open) return;
+  // Space on a focused Export button should never start or stop a recording.
+  if (e.key === ' ' && e.target.matches?.('.export-btn, #player-export-btn')) return;
   if (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) {
     if (e.key === 'Escape') {
       e.target.blur();
@@ -1200,7 +1331,6 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault();
     shortcutsModal.classList.toggle('hidden');
   } else if (e.key === 'Escape') {
-    document.getElementById('export-modal').classList.add('hidden');
     document.getElementById('metadata-modal').classList.add('hidden');
     deleteModal.classList.add('hidden');
     shortcutsModal.classList.add('hidden');

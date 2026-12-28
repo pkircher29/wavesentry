@@ -2,12 +2,16 @@ const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const os = require('node:os');
+
+// Keep the fixture and its metadata out of the user's configured library.
+const testRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'wavesentry-backend-'));
+process.env.RECORDINGS_DIR = testRoot;
 
 const {
   isValidFilename,
   getRecordingMetadata,
   updateRecordingMetadata,
-  deleteRecordingMetadata,
   readWavDurationSeconds,
   computeSpectrum,
   listDevices,
@@ -44,10 +48,7 @@ describe('WaveSentry Pro Backend Suite', () => {
   });
 
   after(() => {
-    if (fs.existsSync(testFilePath)) {
-      fs.unlinkSync(testFilePath);
-    }
-    deleteRecordingMetadata(testFilename);
+    fs.rmSync(testRoot, { recursive: true, force: true });
   });
 
   describe('Security: isValidFilename', () => {

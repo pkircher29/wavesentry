@@ -31,6 +31,19 @@ describe('owned-source Break-Wave UI', () => {
     assert.doesNotMatch(app, /virtual-audio-capturer/i);
   });
 
+  it('opens an editable export form from each row as well as the player', () => {
+    assert.match(app, /class="btn-rec-action export-btn"/);
+    assert.match(app, /openExportModal\(rec\);/);
+    assert.match(app, /openExportModal\(activeTrack\);/);
+    assert.match(html, /<dialog id="export-modal"/);
+    assert.match(html, /<input id="export-name"/);
+    for (const format of ['wav', 'flac', 'mp3', 'aac', 'ogg']) {
+      assert.ok(html.includes(`name="export-format" value="${format}"`));
+    }
+    assert.match(app, /window\.waveSentry\.saveTrack\(settings\)/);
+    assert.match(app, /link\.download = output\.filename/);
+  });
+
   it('wires device rescan, favorites, vault filters, and non-blocking notifications', () => {
     assert.match(html, /id="refresh-devices-btn"/);
     assert.match(app, /command:\s*'get_devices'/);

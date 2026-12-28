@@ -14,8 +14,9 @@ System audio (what your speakers play) can also be recorded: pick a "System audi
     *   **Linux (PipeWire)**: enumerates `Audio/Source` nodes and records them with `pw-record`.
     *   **Windows (DirectShow)**: enumerates physical/audio-interface inputs and records them with FFmpeg.
     *   **Live Input Rescan**: rescan connected audio interfaces on the fly without restarting the server.
-*   **Crash-safe recording finalization**:
-    *   Records into a private staging directory, waits for the recorder child process to close, validates the held nonempty WAV, then publishes it with an atomic no-clobber hard link. A staging entry is removed only while it still identifies the file WaveSentry opened; otherwise it is left for recovery.
+*   **Continuous capture and WAV finalization**
+    *   Monitoring and recording share one 44.1 kHz, 16-bit stereo PCM stream. Manual takes and automatic splits each get a fresh WAV writer. WaveSentry finishes the previous file in the background while the input keeps running.
+    *   WaveSentry writes to a private staging directory, fills in the final WAV lengths, verifies the nonempty file, then adds it to the vault with a hard link that cannot overwrite another recording. It keeps staging entries for recovery if it cannot verify their identity.
     *   Uses collision-safe `Artist - Title [short-id].wav` filenames and persists provenance and duration in `.metadata.json`.
 *   **Auto-KJ Break-Wave handoff**:
     *   Copies eligible owned-input WAVs into `BREAK_WAVE_PUBLISH_DIR` and writes an adjacent JSON sidecar.
@@ -25,13 +26,13 @@ System audio (what your speakers play) can also be recorded: pick a "System audi
     *   **16-Band Spectral FFT Analyzer**: Real-time frequency band bars (`32 Hz` – `16 kHz`) with peak hold decay.
 *   **Studio Precision VU Metering**:
     *   Stereo Left & Right level meters with calibrated dB scale markings, peak hold indicators, continuous numerical `-dBFS` readouts (`tabular-nums`), and click-to-reset `CLIP` overload indicators.
-*   **Multi-Format Transcoder Engine**:
-    *   Instant on-the-fly export to **MP3** (up to 320kbps), **FLAC** (lossless), **AAC / M4A**, **OGG Vorbis**, and **WAV** (16-bit PCM), automatically locking bitrate selection when a lossless format is chosen.
+*   **Per-track export**
+    *   Choose **Export** on a vault row or in the player. Edit the suggested name, pick an audio format, and save a separate copy. The original recording and its metadata stay in the vault.
 *   **Track Metadata Studio & Vault Filtering**:
     *   In-app metadata editor for track title, artist, custom tags, session notes, and favorite status (`★`) stored in `.metadata.json` and embedded when using the export/transcode endpoint.
     *   One-click vault filter chips (**All Tracks**, **Favorites ★**, **Break-Wave Eligible**) plus instant keyword/tag search.
 *   **Smart Auto-Split on Silence**:
-    *   Continuous hands-free recording with automatic segment splitting based on customizable dB threshold (`-60 dB` to `-25 dB`) and silence duration (`0.5 s` to `5.0 s`), using non-blocking studio toast notifications so automated sessions are never interrupted by modal browser alerts.
+    *   Choose a threshold (`-60 dB` to `-25 dB`) and silence duration (`0.5 s` to `5.0 s`). The recorder counts audio frames to detect silence and keeps up to 100 ms of quiet lead-in while armed, so soft starts are less likely to get cut off.
 *   **Integrated Vault Audio Player**:
     *   Built-in playback scrubber, speed adjustments (`0.5x`, `0.75x`, `1.0x`, `1.25x`, `1.5x`, `2.0x`), `-5s` / `+5s` transport skip controls, volume slider, and direct export trigger.
 
@@ -79,6 +80,17 @@ npm run electron
 
 Open your browser at `http://127.0.0.1:3000`. The server and its port probe bind only to IPv4 loopback. Browser API and WebSocket requests are accepted only from the exact `127.0.0.1` or `localhost` origin on the active port.
 
+Keep the recording vault on a filesystem that supports hard links, such as NTFS. The desktop app uses the `recordings` folder in its user data directory. When running the web dashboard from an exFAT drive, set `RECORDINGS_DIR` to an NTFS folder before starting the server.
+
+### Export a track
+
+1. Find your track in **Audio Vault** and choose **Export**. You can search across all tracks, including tracks on other pages.
+2. Edit **File name**. The extension follows your format selection.
+3. Choose **WAV** for uncompressed editing, **FLAC** for lossless compression, or **MP3**, **M4A (AAC)** or **OGG (Vorbis)** for smaller files. The three lossy formats offer 128, 192, 256 and 320 kbps targets.
+4. In the desktop app, choose **Save as…** and select a location outside the vault. In the web dashboard, choose **Download**.
+
+Export always starts from the vault recording. **Rename** edits the title in the vault. **Publish** sends an eligible track to the configured Auto-KJ library.
+
 ### Auto-KJ Break-Wave publish configuration
 
 Set `BREAK_WAVE_PUBLISH_DIR` to the same dedicated break-track library directory configured in Auto-KJ before starting WaveSentry:
@@ -97,7 +109,7 @@ WaveSentry holds and identity-checks the source file while copying it. Final aud
 
 ## 🧪 Testing
 
-WaveSentry includes a test suite using Node.js native test runner:
+Run the Node.js tests with the command below. The recording tests use generated stereo samples. Install FFmpeg and ffprobe on your PATH to include the five format checks and lossless round trips.
 
 ```bash
 npm test
@@ -115,7 +127,7 @@ npm test
 | `/api/recordings/:filename` | DELETE | Delete recording and metadata |
 | `/api/recordings/:filename/metadata` | GET / POST | Get or update track title, artist, tags, notes, and favorite state |
 | `/api/recordings/:filename/publish` | POST | Copy an eligible owned-input WAV to the configured Break-Wave directory |
-| `/api/recordings/:filename/export` | GET | Transcode and stream audio (`?format=mp3&bitrate=320k`) |
+| `/api/recordings/:filename/export` | GET | Download a finalized copy (`?name=Session%202&format=mp3&bitrate=320k`) |
 | `/` | WS | Real-time level telemetry, spectrum FFT, status, device rescan, and recording progress |
 
 ---

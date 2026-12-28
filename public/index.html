@@ -316,6 +316,11 @@
             </div>
           </div>
 
+          <div id="vault-pages" class="vault-pages hidden">
+            <button type="button" id="page-newer" class="btn btn-secondary">Newer</button>
+            <span id="page-range" aria-live="polite"></span>
+            <button type="button" id="page-older" class="btn btn-secondary">Older</button>
+          </div>
           <p class="break-wave-notice"><strong>Auto-KJ:</strong> Import purchased files directly to Auto-KJ whenever possible. “Publish” copies an eligible owned-input WAV to the server-configured Break-Wave folder; it never moves or deletes the source.</p>
         </div>
       </section>
@@ -330,51 +335,62 @@
         <span class="footer-divider">|</span>
         <span>Transcoder: <strong>FFmpeg (MP3, FLAC, AAC, OGG, WAV)</strong></span>
       </div>
-      <div class="footer-version">WaveSentry Pro v1.1.4</div>
+      <div class="footer-version">WaveSentry Pro v1.1.5</div>
     </footer>
   </div>
 
   <!-- Toast Notification Stack -->
   <div id="toast-container" class="toast-container" role="status" aria-live="polite"></div>
 
-  <!-- Export Modal -->
-  <div id="export-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="export-modal-title">
-    <div class="modal-card">
+  <!-- Export a copy of the selected recording. -->
+  <dialog id="export-modal" class="modal-card export-dialog" aria-labelledby="export-modal-title">
+    <form id="export-form" novalidate>
       <div class="modal-header">
-        <h3 id="export-modal-title" class="modal-title">Export &amp; Transcode Audio</h3>
-        <button id="export-modal-close" class="modal-close-btn" type="button" aria-label="Close modal">&times;</button>
+        <h3 id="export-modal-title" class="modal-title">Export track</h3>
+        <button id="export-modal-close" class="modal-close-btn" type="button" aria-label="Close export">&times;</button>
       </div>
       <div class="modal-body">
-        <p class="modal-desc">Convert and download <strong id="export-target-filename">file.wav</strong> with embedded metadata tags.</p>
-
+        <div class="export-source">
+          <span class="control-label">Original recording</span>
+          <strong id="export-target-filename"></strong>
+        </div>
         <div class="modal-form-group">
-          <span class="control-label small">Target Format</span>
-          <div class="radio-pill-group">
-            <label class="radio-pill"><input type="radio" name="export-format" value="mp3" checked><span>MP3 (MPEG Layer-3)</span></label>
-            <label class="radio-pill"><input type="radio" name="export-format" value="flac"><span>FLAC (Lossless Archival)</span></label>
-            <label class="radio-pill"><input type="radio" name="export-format" value="aac"><span>AAC / M4A</span></label>
-            <label class="radio-pill"><input type="radio" name="export-format" value="ogg"><span>OGG Vorbis</span></label>
-            <label class="radio-pill"><input type="radio" name="export-format" value="wav"><span>WAV (16-bit PCM)</span></label>
+          <label for="export-name" class="control-label">File name</label>
+          <div class="export-name-field">
+            <input id="export-name" class="custom-input" maxlength="230" autocomplete="off" spellcheck="false"
+              aria-describedby="export-extension export-error" required autofocus>
+            <span id="export-extension">.wav</span>
           </div>
         </div>
-
-        <div class="modal-form-group" id="bitrate-selector-group">
-          <label for="export-bitrate" class="control-label small">Target Bitrate</label>
+        <fieldset id="export-choices">
+          <legend class="control-label">Audio format</legend>
+          <div class="radio-pill-group">
+            <label class="radio-pill"><input type="radio" name="export-format" value="wav" checked><span>WAV</span></label>
+            <label class="radio-pill"><input type="radio" name="export-format" value="flac"><span>FLAC</span></label>
+            <label class="radio-pill"><input type="radio" name="export-format" value="mp3"><span>MP3</span></label>
+            <label class="radio-pill"><input type="radio" name="export-format" value="aac"><span>M4A</span></label>
+            <label class="radio-pill"><input type="radio" name="export-format" value="ogg"><span>OGG</span></label>
+          </div>
+          <p id="export-format-hint" class="control-tip" aria-live="polite"></p>
+        </fieldset>
+        <div class="modal-form-group hidden" id="bitrate-selector-group">
+          <label for="export-bitrate" class="control-label">Target bitrate</label>
           <select id="export-bitrate" class="custom-select">
-            <option value="320k" selected>320 kbps (Studio Master Quality)</option>
-            <option value="256k">256 kbps (Very High Quality)</option>
-            <option value="192k">192 kbps (Standard Broadcast)</option>
-            <option value="128k">128 kbps (Compact Reference)</option>
+            <option value="320k" selected>320 kbps</option>
+            <option value="256k">256 kbps</option>
+            <option value="192k">192 kbps</option>
+            <option value="128k">128 kbps</option>
           </select>
-          <p id="bitrate-lossless-hint" class="control-tip hidden">Lossless format selected — full PCM resolution is preserved automatically.</p>
         </div>
+        <p class="export-summary" id="export-summary">The original recording and its title stay unchanged.</p>
+        <p id="export-error" role="alert" hidden></p>
       </div>
       <div class="modal-footer">
         <button id="export-cancel-btn" class="btn btn-secondary" type="button">Cancel</button>
-        <button id="export-confirm-btn" class="btn btn-primary" type="button">Download &amp; Transcode</button>
+        <button id="export-confirm-btn" class="btn btn-primary" type="submit">Save as…</button>
       </div>
-    </div>
-  </div>
+    </form>
+  </dialog>
 
   <!-- Metadata Editor Modal -->
   <div id="metadata-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="metadata-modal-title">
@@ -476,6 +492,7 @@
     <pre id="debug-lines" class="debug-lines"></pre>
   </div>
 
+  <script src="export-settings.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

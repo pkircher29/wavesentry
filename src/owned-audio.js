@@ -53,12 +53,13 @@ function buildCaptureProcessSpec({ platform, device, outputPath = '-', sampleRat
       '-hide_banner',
       '-loglevel', 'error',
       '-f', 'dshow',
+      '-rtbufsize', '32M',
       '-i', `audio=${inputDevice}`,
       '-ac', '2',
       '-ar', String(rate)
     ];
     if (outputPath === '-') {
-      args.push('-f', 's16le', '-');
+      args.push('-c:a', 'pcm_s16le', '-f', 's16le', '-');
     } else {
       args.push('-c:a', 'pcm_s16le', '-f', 'wav', '-y', outputPath);
     }
@@ -575,6 +576,7 @@ module.exports = {
   finalizeOwnedRecording,
   isDedicatedInputDevice,
   normalizeTrackMetadata,
+  openRegularContainedSource,
   publishOwnedRecording,
   sanitizeTrackSegment,
   validateWavFile,
