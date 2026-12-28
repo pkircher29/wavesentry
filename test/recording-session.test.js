@@ -198,4 +198,31 @@ describe('recording continuity', () => {
     assert.equal(status().recordingState, 'idle');
     assert.deepEqual(fs.readdirSync(path.join(root, '.staging')), []);
   });
+
+  it('captures the selected Windows output across takes and never falls back to an input', async t => {
+    t.mock.method(os, 'platform', () => 'win32');
+    const selected = 'wasapi-loopback:{render}.{focusrite}';
+    send('start_monitoring', { device: selected });
+    const helper = devices.at(-1);
+    assert.equal(path.basename(helper.command), 'WaveSentryLoopback.exe');
+    assert.deepEqual(helper.args, ['--capture', '{render}.{focusrite}']);
+    for (let i = 1; i <= 2; i++) {
+      const data = pcm(7500, i);
+      send('start_recording', { device: selected, title: 'Playback ' + i });
+      assert.equal(status().recordingDevice, selected);
+      helper.stdout.write(data);
+      send('stop_recording');
+      await awaitSaves(i);
+      const track = saved().at(-1);
+      assert.ok(samples(track).equals(data));
+      assert.equal(track.track.publishEligible, false);
+      assert.equal(track.sourceKind, 'system_loopback');
+      assert.equal(server.getRecordingMetadata(track.filename).captureDevice, selected);
+      assert.equal(devices.at(-1), helper);
+    }
+    helper.kill();
+    assert.equal(status().monitoring, false);
+    assert.ok(messages.some(m => m.type === 'error' && /output capture stopped/i.test(m.data.message)));
+    assert.equal(devices.at(-1), helper);
+  });
 });

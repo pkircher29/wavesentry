@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="Desktop recorder for dedicated audio inputs and owned-source Break-Wave handoff.">
-  <title>WaveSentry Pro — Owned Audio Input Recorder</title>
+  <meta name="description" content="Record soundcard output or physical inputs and export each track.">
+  <title>WaveSentry Pro — Audio Recorder</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -50,7 +50,7 @@
           <div class="panel-header-left">
             <h2 class="panel-title">Capture &amp; Live Feed</h2>
           </div>
-          <span class="panel-indicator">Owned input</span>
+          <span id="source-kind" class="panel-indicator" aria-live="polite">Audio source</span>
         </div>
 
         <div class="panel-content">
@@ -58,7 +58,7 @@
           <div class="control-group">
             <div class="control-label-row">
               <label for="device-select" class="control-label">Select Audio Source</label>
-              <button id="refresh-devices-btn" class="btn-inline-action" type="button" title="Rescan physical audio inputs">
+              <button id="refresh-devices-btn" class="btn-inline-action" type="button" title="Rescan playback devices and audio inputs">
                 <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true">
                   <path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/>
                 </svg>
@@ -66,12 +66,12 @@
               </button>
             </div>
             <div class="select-wrapper">
-              <select id="device-select" class="custom-select" disabled>
+              <select id="device-select" class="custom-select" aria-describedby="source-tip" disabled>
                 <option value="" disabled selected>Loading available devices...</option>
               </select>
               <div class="select-arrow" aria-hidden="true"></div>
             </div>
-            <p class="control-tip">Select a microphone, line input, mixer, or USB audio interface you control.</p>
+            <p class="control-tip" id="source-tip">Choose System audio for speaker output or Inputs for a microphone or line input.</p>
           </div>
 
           <!-- Monitoring & Level Meters -->
@@ -177,7 +177,7 @@
               </div>
             </div>
 
-            <p class="ownership-notice">Use only an owned or authorized physical input. WaveSentry does not support capturing or ripping streaming services.</p>
+            <p class="ownership-notice">Record only audio you have permission to use. WaveSentry does not support capturing or ripping streaming services.</p>
 
             <!-- Auto Split Settings -->
             <div class="auto-split-group">
@@ -312,7 +312,7 @@
                 </svg>
               </div>
               <p class="empty-title">No recordings in vault</p>
-              <p class="empty-subtext">Owned-input recordings you capture will appear here.</p>
+              <p class="empty-subtext">Your recordings will appear here.</p>
             </div>
           </div>
 
@@ -331,11 +331,11 @@
       <div class="footer-info">
         <span>Loopback Host: <strong id="server-url">ws://127.0.0.1:3000</strong></span>
         <span class="footer-divider">|</span>
-        <span>Engine: <strong>PipeWire / DirectShow Dedicated Input</strong></span>
+        <span>Audio: <strong>44.1 kHz stereo WAV</strong></span>
         <span class="footer-divider">|</span>
         <span>Transcoder: <strong>FFmpeg (MP3, FLAC, AAC, OGG, WAV)</strong></span>
       </div>
-      <div class="footer-version">WaveSentry Pro v1.1.5</div>
+      <div class="footer-version">WaveSentry Pro v1.1.6</div>
     </footer>
   </div>
 

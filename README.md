@@ -1,10 +1,12 @@
 # WaveSentry Pro
 
-**Owned-input recorder, analyzer, transcoder, and safe Auto-KJ Break-Wave handoff**
+**Audio recorder, analyzer, transcoder and Auto-KJ Break-Wave handoff**
 
 WaveSentry records a dedicated microphone, line input, mixer, or USB audio interface on **Linux** (PipeWire) and **Windows** (DirectShow/FFmpeg). It can copy a finalized owned-input WAV into a server-configured Auto-KJ Break-Wave library without deleting the WaveSentry source.
 
-System audio (what your speakers play) can also be recorded: pick a "System audio:" entry in the device list (PipeWire sink monitors on Linux; Stereo Mix / virtual-audio-capturer on Windows). Those takes are tagged `system_loopback` and are never eligible for the Auto-KJ Break-Wave handoff. Only record audio you have the right to record.
+To record what plays through your speakers, open **Select Audio Source** and choose the playback device under **System audio**. Use **Enable Monitor** to check levels and **Start Recording** to save a track. Windows uses WASAPI loopback directly on the selected output. Linux uses PipeWire sink monitors. System recordings are tagged `system_loopback` and excluded from Auto-KJ Break-Wave handoff. Only record audio you have permission to use.
+
+On Windows, the default playback device is selected initially. Choose **Inputs** to use a microphone, line input or mixer. Your explicit choice is remembered. After disconnecting a device, reconnect it and choose **Rescan**, or select a different source. Recording never follows a change of the Windows default device mid-take.
 
 ---
 
@@ -13,6 +15,7 @@ System audio (what your speakers play) can also be recorded: pick a "System audi
 *   **Dedicated-input capture**:
     *   **Linux (PipeWire)**: enumerates `Audio/Source` nodes and records them with `pw-record`.
     *   **Windows (DirectShow)**: enumerates physical/audio-interface inputs and records them with FFmpeg.
+    *   **Windows (WASAPI)**: reads the selected speaker, headphone or display output and converts it to stereo 44.1 kHz PCM. No virtual cable or Stereo Mix driver is needed.
     *   **Live Input Rescan**: rescan connected audio interfaces on the fly without restarting the server.
 *   **Continuous capture and WAV finalization**
     *   Monitoring and recording share one 44.1 kHz, 16-bit stereo PCM stream. Manual takes and automatic splits each get a fresh WAV writer. WaveSentry finishes the previous file in the background while the input keeps running.
@@ -60,6 +63,7 @@ System audio (what your speakers play) can also be recorded: pick a "System audi
 *   **Node.js** 22.12+ (CI tests Node 22 and 24)
 *   **FFmpeg** installed on your system PATH (used for DirectShow input recording on Windows and on-the-fly multi-format export)
 *   **PipeWire** (`pw-record`, `pw-dump`, `wpctl`) for Linux
+*   **Windows source builds** use CMake 3.19+ and Visual Studio with Desktop development with C++ and a Windows SDK. The installer includes the native helper.
 
 ### Installation & Run
 
@@ -71,12 +75,17 @@ cd wavesentry
 # Install exactly the reviewed dependency lock
 npm ci
 
+# Windows only, before starting from source
+npm run build:loopback
+
 # Run the web dashboard
 npm start
 
 # Run the Electron desktop app
 npm run electron
 ```
+
+Run `npm test` for the recorder and export tests. On Windows, `npm run build:win` compiles the helper and builds the installer. On Linux, `npm run build:linux` builds AppImage and Debian packages.
 
 Open your browser at `http://127.0.0.1:3000`. The server and its port probe bind only to IPv4 loopback. Browser API and WebSocket requests are accepted only from the exact `127.0.0.1` or `localhost` origin on the active port.
 
@@ -121,7 +130,7 @@ npm test
 
 | Endpoint | Method | Description |
 | :--- | :--- | :--- |
-| `/api/devices` | GET | List eligible dedicated audio inputs |
+| `/api/devices` | GET | List audio inputs and available playback outputs |
 | `/api/recordings` | GET | List recorded files enriched with metadata and duration |
 | `/api/integration` | GET | Report whether configured Break-Wave publishing is available |
 | `/api/recordings/:filename` | DELETE | Delete recording and metadata |

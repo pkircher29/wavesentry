@@ -21,6 +21,7 @@ const {
 } = require('./owned-audio.js');
 
 const { RATE, FRAME_BYTES, PcmWindows, WavWriter, levels } = require('./pcm.js');
+const { helperPath, isWindowsOutput, parseWindowsOutputs } = require('./windows-loopback');
 
 const app = express();
 const server = http.createServer(app);
@@ -488,16 +489,29 @@ function parseWindowsAudioInputDevices(output) {
 }
 
 function listDevicesWindows() {
+  // Playback endpoints and physical inputs are independent. Keep either list
+  // usable if the other backend is missing or a driver fails to enumerate.
+  let outputs = [];
+  try {
+    const r = spawnSync(helperPath(), ['--list'], { encoding: 'utf8', windowsHide: true, timeout: 5000 });
+    if (r.error) throw r.error;
+    if (r.status !== 0) throw new Error(r.stderr || 'Windows playback device scan failed');
+    outputs = parseWindowsOutputs(r.stdout);
+  } catch (err) {
+    dlog('warn', 'Windows output scan:', err.message);
+  }
+  let inputs = [];
   try {
     // FFmpeg 7+ exits 0 on this probe and prints to stderr, so don't rely on a throw
-    const r = spawnSync('ffmpeg', ['-hide_banner', '-f', 'dshow', '-list_devices', 'true', '-i', 'dummy'], { encoding: 'utf8', windowsHide: true });
+    const r = spawnSync('ffmpeg', ['-hide_banner', '-f', 'dshow', '-list_devices', 'true', '-i', 'dummy'], { encoding: 'utf8', windowsHide: true, timeout: 5000 });
     if (r.error) throw r.error;
     const output = (r.stderr || '') + (r.stdout || '');
-    return parseWindowsAudioInputDevices(output);
+    inputs = parseWindowsAudioInputDevices(output);
   } catch (err) {
     console.error('Error listing Windows input devices:', err.message);
-    return [];
   }
+  if (outputs.some(d => d.isDefault)) inputs.forEach(d => { d.isDefault = false; });
+  return [...outputs, ...inputs];
 }
 
 function listDevices() {
@@ -607,7 +621,10 @@ function startMonitoring(device) {
     void stopRecording();
     stopMonitoring();
     broadcastStatus();
-    broadcast({ type: 'error', data: { message: 'Audio input stopped. Check the device and available recording software.' } });
+    const message = isWindowsOutput(inputDevice)
+      ? 'Windows output capture stopped. Check that the speakers are connected and available, then choose Rescan.'
+      : 'Audio input stopped. Check the device and available recording software.';
+    broadcast({ type: 'error', data: { message } });
   };
   child.once('error', err => {
     console.error('Audio input failed:', err.message);

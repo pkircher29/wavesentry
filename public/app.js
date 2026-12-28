@@ -428,35 +428,70 @@ function connectWebSocket() {
   };
 }
 
-function populateDevices(devices) {
+const sourcePreference = 'wavesentry.audioSource';
+function rememberedSource() {
+  try { return localStorage.getItem(sourcePreference); } catch { return null; }
+}
+
+function showAudioSource() {
   const select = document.getElementById('device-select');
-  const previousValue = select.value || currentStatus.recordingDevice || currentStatus.monitoringDevice;
-  select.innerHTML = '';
-
-  if (!devices || devices.length === 0) {
-    select.innerHTML = '<option value="" disabled selected>No dedicated audio inputs detected</option>';
-    return;
+  const option = select.selectedOptions[0];
+  const systemAudio = option?.dataset.mode === 'system_loopback';
+  const available = Boolean(select.value);
+  select.title = option?.textContent || '';
+  document.getElementById('source-kind').textContent = !available ? 'Select source' : systemAudio ? 'System audio' : 'Audio input';
+  const tip = document.getElementById('source-tip');
+  if (!available) {
+    tip.textContent = 'Choose a connected source or reconnect the device and click Rescan.';
+  } else if (systemAudio) {
+    tip.textContent = (option.dataset.default ? 'Default output. ' : '') + 'Records everything playing through this output.';
+  } else {
+    tip.textContent = 'Records the selected input. Choose System audio to record speaker output.';
   }
-
-  let matchedPrevious = false;
-  devices.forEach(dev => {
-    const opt = document.createElement('option');
-    const id = dev.id || dev.name;
-    opt.value = id;
-    opt.textContent = `${dev.description}${dev.isDefault ? ' (Default)' : ''}`;
-    if (previousValue && id === previousValue) {
-      opt.selected = true;
-      matchedPrevious = true;
-    } else if (!previousValue && dev.isDefault) {
-      opt.selected = true;
-    }
-    select.appendChild(opt);
-  });
-
-  if (!matchedPrevious && !select.value && select.options.length > 0) {
-    select.options[0].selected = true;
+  if (!currentStatus.recording && ws?.readyState === WebSocket.OPEN) {
+    document.getElementById('record-btn').disabled = !available;
+    document.getElementById('monitor-toggle-btn').disabled = !available && !currentStatus.monitoring;
   }
 }
+
+function populateDevices(devices = []) {
+  const select = document.getElementById('device-select');
+  const previous = currentStatus.recordingDevice || currentStatus.monitoringDevice || select.value || rememberedSource();
+  select.replaceChildren();
+  const preferred = devices.find(d => d.isDefault) || devices[0];
+  for (const type of ['output', 'input']) {
+    const group = document.createElement('optgroup');
+    group.label = type === 'output' ? 'System audio' : 'Inputs';
+    for (const dev of devices.filter(d => d.type === type)) {
+      const opt = document.createElement('option');
+      opt.value = dev.id || dev.name;
+      opt.textContent = dev.description.replace(/^System audio: /, '');
+      opt.dataset.mode = dev.captureMode;
+      if (dev.isDefault) opt.dataset.default = 'yes';
+      group.appendChild(opt);
+    }
+    if (group.childElementCount) select.appendChild(group);
+  }
+  // Losing the selected output must never silently arm a microphone.
+  select.value = previous || preferred?.id || preferred?.name || '';
+  if (!select.value) {
+    const placeholder = new Option(devices.length ? 'Previous source unavailable' : 'No audio devices detected', '');
+    placeholder.disabled = true;
+    select.prepend(placeholder);
+    select.value = '';
+  }
+  showAudioSource();
+}
+
+document.getElementById('device-select').addEventListener('change', event => {
+  const device = event.target.value;
+  if (!device || currentStatus.recording) return;
+  try { localStorage.setItem(sourcePreference, device); } catch { /* Storage can be unavailable. */ }
+  if (currentStatus.monitoring && device !== currentStatus.monitoringDevice && ws?.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ command: 'stop_monitoring' }));
+  }
+  showAudioSource();
+});
 
 function updateStatus(status) {
   currentStatus = status;
@@ -563,6 +598,7 @@ function updateStatus(status) {
       }
     }
   }
+  showAudioSource();
 }
 
 function syncActiveTrackMetadata() {
@@ -616,7 +652,7 @@ function renderRecordingsList() {
       ? 'Try a different search keyword or clear active filters.'
       : (activeFilter === 'favorites'
         ? 'Star any recording in the vault to pin it here.'
-        : 'Owned-input recordings you capture will appear here.');
+        : 'Your recordings will appear here.');
 
     list.innerHTML = `
       <div class="empty-state">
@@ -650,7 +686,7 @@ function renderRecordingsList() {
 
     const sourceBadge = rec.publishEligible
       ? '<span class="source-badge owned" title="Captured from a dedicated owned audio input">OWNED INPUT</span>'
-      : '';
+      : rec.sourceKind === 'system_loopback' ? '<span class="source-badge">SYSTEM AUDIO</span>' : '';
 
     const tagsHtml = (rec.tags || []).map(t => `<span class="track-tag">${escapeHtml(t)}</span>`).join('');
 
@@ -1219,7 +1255,7 @@ document.getElementById('refresh-library-btn').addEventListener('click', () => {
 document.getElementById('refresh-devices-btn').addEventListener('click', () => {
   if (ws && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify({ command: 'get_devices' }));
-    showMessage('Rescanned physical audio input devices');
+    showMessage('Scanning playback devices and audio inputs');
   }
 });
 
@@ -1228,7 +1264,7 @@ const monitorToggleBtn = document.getElementById('monitor-toggle-btn');
 monitorToggleBtn.addEventListener('click', () => {
   const deviceSelect = document.getElementById('device-select');
   const selectedDevice = deviceSelect.value;
-  if (!selectedDevice || !ws || ws.readyState !== WebSocket.OPEN) return;
+  if ((!selectedDevice && !currentStatus.monitoring) || !ws || ws.readyState !== WebSocket.OPEN) return;
 
   if (currentStatus.monitoring) {
     ws.send(JSON.stringify({ command: 'stop_monitoring' }));

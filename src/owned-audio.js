@@ -1,6 +1,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const { isWindowsOutput, windowsOutputSpec } = require('./windows-loopback');
 
 const MIN_WAV_SIZE_BYTES = 45;
 const MAX_TRACK_SEGMENT_LENGTH = 80;
@@ -21,6 +22,7 @@ const LOOPBACK_DEVICE_PATTERNS = [
 
 function isDedicatedInputDevice(device) {
   if (typeof device !== 'string' || !device.trim()) return false;
+  if (isWindowsOutput(device)) return false;
   return !LOOPBACK_DEVICE_PATTERNS.some(pattern => pattern.test(device));
 }
 
@@ -41,7 +43,7 @@ function sourceKindForDevice(device) {
   return isDedicatedInputDevice(device) ? 'owned_input' : 'system_loopback';
 }
 
-function buildCaptureProcessSpec({ platform, device, outputPath = '-', sampleRate = 16000 }) {
+function buildCaptureProcessSpec({ platform, device, outputPath = '-', sampleRate = isWindowsOutput(device) ? 44100 : 16000 }) {
   const inputDevice = assertCaptureDevice(device);
   const rate = Number(sampleRate);
   if (!Number.isInteger(rate) || rate < 8000 || rate > 192000) {
@@ -49,6 +51,7 @@ function buildCaptureProcessSpec({ platform, device, outputPath = '-', sampleRat
   }
 
   if (platform === 'win32') {
+    if (isWindowsOutput(inputDevice)) return windowsOutputSpec(inputDevice, rate, outputPath);
     const args = [
       '-hide_banner',
       '-loglevel', 'error',
