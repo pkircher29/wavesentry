@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="Desktop recorder for dedicated audio inputs and owned-source Break-Wave handoff.">
-  <title>WaveSentry Pro — Owned Audio Input Recorder</title>
+  <meta name="description" content="Record soundcard output or physical inputs and export each track.">
+  <title>WaveSentry Pro — Audio Recorder</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -37,7 +37,7 @@
 
         <div class="status-badge-container" role="status" aria-live="polite">
           <div id="status-dot" class="status-dot idle"></div>
-          <span id="status-text" class="status-text">DISCONNECTED</span>
+          <span id="status-text" class="status-text">Disconnected</span>
         </div>
       </div>
     </header>
@@ -50,7 +50,7 @@
           <div class="panel-header-left">
             <h2 class="panel-title">Capture &amp; Live Feed</h2>
           </div>
-          <span class="panel-indicator">DEDICATED INPUT</span>
+          <span id="source-kind" class="panel-indicator" aria-live="polite">Audio source</span>
         </div>
 
         <div class="panel-content">
@@ -58,7 +58,7 @@
           <div class="control-group">
             <div class="control-label-row">
               <label for="device-select" class="control-label">Select Audio Source</label>
-              <button id="refresh-devices-btn" class="btn-inline-action" type="button" title="Rescan physical audio inputs">
+              <button id="refresh-devices-btn" class="btn-inline-action" type="button" title="Rescan playback devices and audio inputs">
                 <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true">
                   <path d="M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/>
                 </svg>
@@ -66,18 +66,18 @@
               </button>
             </div>
             <div class="select-wrapper">
-              <select id="device-select" class="custom-select" disabled>
+              <select id="device-select" class="custom-select" aria-describedby="source-tip" disabled>
                 <option value="" disabled selected>Loading available devices...</option>
               </select>
               <div class="select-arrow" aria-hidden="true"></div>
             </div>
-            <p class="control-tip">Select a microphone, line input, mixer, or USB audio interface you control.</p>
+            <p class="control-tip" id="source-tip">Choose System audio for speaker output or Inputs for a microphone or line input.</p>
           </div>
 
           <!-- Monitoring & Level Meters -->
           <div class="monitoring-container">
             <div class="monitor-controls">
-              <span class="section-sublabel">Live Studio VU Levels</span>
+              <span class="section-sublabel">Level</span>
               <button id="monitor-toggle-btn" class="btn btn-secondary btn-sm" type="button" disabled>
                 <span class="btn-icon monitor-icon"></span>
                 <span id="monitor-btn-text">Enable Monitor (M)</span>
@@ -128,7 +128,7 @@
           <!-- Real-Time Waveform / Spectrum Visualizer -->
           <div class="waveform-container">
             <div class="visualizer-header">
-              <span class="section-sublabel">Real-Time Signal Analyzer</span>
+              <span class="section-sublabel">Signal</span>
               <div class="viz-mode-toggles" role="group" aria-label="Visualizer Mode">
                 <button id="viz-mode-wave" class="viz-mode-btn active" type="button" title="Oscilloscope Waveform (V)">Waveform</button>
                 <button id="viz-mode-fft" class="viz-mode-btn" type="button" title="16-Band Spectrum FFT (V)">Spectrum FFT</button>
@@ -142,11 +142,28 @@
           <!-- Recording Controls Card -->
           <div class="recording-card">
             <div class="recording-card-header">
-              <span class="section-sublabel">Recorder Engine</span>
+              <span class="section-sublabel">Transport</span>
               <div class="recording-status-pill">
-                <span id="recording-state-label" class="recording-state-label">STANDBY</span>
+                <span id="recording-state-label" class="recording-state-label">Standby</span>
                 <div id="recording-indicator" class="recording-indicator-pulse"></div>
               </div>
+            </div>
+
+            <div class="timer-display-container">
+              <div class="display-label">Elapsed</div>
+              <div id="timer-display" class="timer-display idle">00:00:00</div>
+              <div class="display-details">
+                <span id="record-size" class="display-detail-item">0.00 MB</span>
+                <span class="display-detail-divider">|</span>
+                <span class="display-detail-item">44.1 kHz / 16-bit / Stereo PCM</span>
+              </div>
+            </div>
+
+            <div class="recording-actions">
+              <button id="record-btn" class="btn btn-record" type="button" disabled>
+                <span class="record-btn-dot"></span>
+                <span id="record-btn-text">Start Recording (Space)</span>
+              </button>
             </div>
 
             <div class="track-metadata-inputs">
@@ -160,7 +177,7 @@
               </div>
             </div>
 
-            <p class="ownership-notice">Use only an owned or authorized physical input. WaveSentry does not support capturing or ripping streaming services.</p>
+            <p class="ownership-notice">Record only audio you have permission to use. WaveSentry does not support capturing or ripping streaming services.</p>
 
             <!-- Auto Split Settings -->
             <div class="auto-split-group">
@@ -185,24 +202,6 @@
                 </div>
               </div>
             </div>
-
-            <!-- Monospaced Segment Display -->
-            <div class="timer-display-container">
-              <div class="display-label">CAPTURE TRANSPORT READOUT</div>
-              <div id="timer-display" class="timer-display idle">00:00:00</div>
-              <div class="display-details">
-                <span id="record-size" class="display-detail-item">0.00 MB</span>
-                <span class="display-detail-divider">|</span>
-                <span class="display-detail-item">44.1 kHz / 16-bit / Stereo PCM</span>
-              </div>
-            </div>
-
-            <div class="recording-actions">
-              <button id="record-btn" class="btn btn-record" type="button" disabled>
-                <span class="record-btn-dot"></span>
-                <span id="record-btn-text">Start Recording (Space)</span>
-              </button>
-            </div>
           </div>
         </div>
       </section>
@@ -219,7 +218,7 @@
               <svg class="search-icon" viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true">
                 <path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/>
               </svg>
-              <input type="text" id="library-search" class="search-input" placeholder="Search tracks, artists, tags... (/)" aria-label="Search recordings">
+              <input type="text" id="library-search" class="search-input" placeholder="Search (/)" aria-label="Search recordings">
             </div>
             <button id="refresh-library-btn" class="btn-icon-only refresh-btn" type="button" title="Refresh library" aria-label="Refresh library">
               <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
@@ -233,7 +232,7 @@
           <!-- Vault Filter Bar -->
           <div class="library-filter-bar" role="tablist" aria-label="Filter recordings">
             <button id="filter-all" class="filter-chip active" type="button" data-filter="all">All Tracks</button>
-            <button id="filter-favorites" class="filter-chip" type="button" data-filter="favorites">Favorites ★</button>
+            <button id="filter-favorites" class="filter-chip" type="button" data-filter="favorites">Favorites</button>
             <button id="filter-eligible" class="filter-chip" type="button" data-filter="eligible">Break-Wave Eligible</button>
           </div>
 
@@ -242,7 +241,7 @@
             <div class="player-header">
               <div class="player-track-info">
                 <div class="player-title-row">
-                  <span class="player-now-playing-badge">MONITORING VAULT</span>
+                  <span class="player-now-playing-badge">Playing</span>
                   <span id="player-title" class="player-title">Track Title</span>
                 </div>
                 <span id="player-artist" class="player-artist">Unknown Artist</span>
@@ -313,10 +312,15 @@
                 </svg>
               </div>
               <p class="empty-title">No recordings in vault</p>
-              <p class="empty-subtext">Owned-input recordings you capture will appear here.</p>
+              <p class="empty-subtext">Your recordings will appear here.</p>
             </div>
           </div>
 
+          <div id="vault-pages" class="vault-pages hidden">
+            <button type="button" id="page-newer" class="btn btn-secondary">Newer</button>
+            <span id="page-range" aria-live="polite"></span>
+            <button type="button" id="page-older" class="btn btn-secondary">Older</button>
+          </div>
           <p class="break-wave-notice"><strong>Auto-KJ:</strong> Import purchased files directly to Auto-KJ whenever possible. “Publish” copies an eligible owned-input WAV to the server-configured Break-Wave folder; it never moves or deletes the source.</p>
         </div>
       </section>
@@ -327,55 +331,66 @@
       <div class="footer-info">
         <span>Loopback Host: <strong id="server-url">ws://127.0.0.1:3000</strong></span>
         <span class="footer-divider">|</span>
-        <span>Engine: <strong>PipeWire / DirectShow Dedicated Input</strong></span>
+        <span>Audio: <strong>44.1 kHz stereo WAV</strong></span>
         <span class="footer-divider">|</span>
         <span>Transcoder: <strong>FFmpeg (MP3, FLAC, AAC, OGG, WAV)</strong></span>
       </div>
-      <div class="footer-version">WaveSentry Pro v1.1.0</div>
+      <div class="footer-version">WaveSentry Pro v1.1.6</div>
     </footer>
   </div>
 
   <!-- Toast Notification Stack -->
   <div id="toast-container" class="toast-container" role="status" aria-live="polite"></div>
 
-  <!-- Export Modal -->
-  <div id="export-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="export-modal-title">
-    <div class="modal-card">
+  <!-- Export a copy of the selected recording. -->
+  <dialog id="export-modal" class="modal-card export-dialog" aria-labelledby="export-modal-title">
+    <form id="export-form" novalidate>
       <div class="modal-header">
-        <h3 id="export-modal-title" class="modal-title">Export &amp; Transcode Audio</h3>
-        <button id="export-modal-close" class="modal-close-btn" type="button" aria-label="Close modal">&times;</button>
+        <h3 id="export-modal-title" class="modal-title">Export track</h3>
+        <button id="export-modal-close" class="modal-close-btn" type="button" aria-label="Close export">&times;</button>
       </div>
       <div class="modal-body">
-        <p class="modal-desc">Convert and download <strong id="export-target-filename">file.wav</strong> with embedded metadata tags.</p>
-
+        <div class="export-source">
+          <span class="control-label">Original recording</span>
+          <strong id="export-target-filename"></strong>
+        </div>
         <div class="modal-form-group">
-          <span class="control-label small">Target Format</span>
-          <div class="radio-pill-group">
-            <label class="radio-pill"><input type="radio" name="export-format" value="mp3" checked><span>MP3 (MPEG Layer-3)</span></label>
-            <label class="radio-pill"><input type="radio" name="export-format" value="flac"><span>FLAC (Lossless Archival)</span></label>
-            <label class="radio-pill"><input type="radio" name="export-format" value="aac"><span>AAC / M4A</span></label>
-            <label class="radio-pill"><input type="radio" name="export-format" value="ogg"><span>OGG Vorbis</span></label>
-            <label class="radio-pill"><input type="radio" name="export-format" value="wav"><span>WAV (16-bit PCM)</span></label>
+          <label for="export-name" class="control-label">File name</label>
+          <div class="export-name-field">
+            <input id="export-name" class="custom-input" maxlength="230" autocomplete="off" spellcheck="false"
+              aria-describedby="export-extension export-error" required autofocus>
+            <span id="export-extension">.wav</span>
           </div>
         </div>
-
-        <div class="modal-form-group" id="bitrate-selector-group">
-          <label for="export-bitrate" class="control-label small">Target Bitrate</label>
+        <fieldset id="export-choices">
+          <legend class="control-label">Audio format</legend>
+          <div class="radio-pill-group">
+            <label class="radio-pill"><input type="radio" name="export-format" value="wav" checked><span>WAV</span></label>
+            <label class="radio-pill"><input type="radio" name="export-format" value="flac"><span>FLAC</span></label>
+            <label class="radio-pill"><input type="radio" name="export-format" value="mp3"><span>MP3</span></label>
+            <label class="radio-pill"><input type="radio" name="export-format" value="aac"><span>M4A</span></label>
+            <label class="radio-pill"><input type="radio" name="export-format" value="ogg"><span>OGG</span></label>
+          </div>
+          <p id="export-format-hint" class="control-tip" aria-live="polite"></p>
+        </fieldset>
+        <div class="modal-form-group hidden" id="bitrate-selector-group">
+          <label for="export-bitrate" class="control-label">Target bitrate</label>
           <select id="export-bitrate" class="custom-select">
-            <option value="320k" selected>320 kbps (Studio Master Quality)</option>
-            <option value="256k">256 kbps (Very High Quality)</option>
-            <option value="192k">192 kbps (Standard Broadcast)</option>
-            <option value="128k">128 kbps (Compact Reference)</option>
+            <option value="320k" selected>320 kbps</option>
+            <option value="256k">256 kbps</option>
+            <option value="192k">192 kbps</option>
+            <option value="128k">128 kbps</option>
           </select>
-          <p id="bitrate-lossless-hint" class="control-tip hidden">Lossless format selected — full PCM resolution is preserved automatically.</p>
         </div>
+        <p class="export-summary" id="export-summary">The original recording and its title stay unchanged.</p>
+        <p id="export-error" role="alert" hidden></p>
       </div>
       <div class="modal-footer">
         <button id="export-cancel-btn" class="btn btn-secondary" type="button">Cancel</button>
-        <button id="export-confirm-btn" class="btn btn-primary" type="button">Download &amp; Transcode</button>
+        <button id="export-confirm-btn" class="btn btn-primary" type="submit">Save as…</button>
       </div>
-    </div>
-  </div>
+    </form>
+  </dialog>
 
   <!-- Metadata Editor Modal -->
   <div id="metadata-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="metadata-modal-title">
@@ -477,6 +492,7 @@
     <pre id="debug-lines" class="debug-lines"></pre>
   </div>
 
+  <script src="export-settings.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

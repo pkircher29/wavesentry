@@ -7,18 +7,21 @@ const net = require('net');
 const crypto = require('node:crypto');
 const { spawn, spawnSync, execSync } = require('child_process');
 const os = require('os');
+const { pipeline } = require('node:stream/promises');
+const { exportPlan, withExport } = require('./audio-export');
 const isWindows = os.platform() === 'win32';
 const {
   assertCaptureDevice,
-  sourceKindForDevice,
   buildCaptureProcessSpec,
   createTrackFilename,
   finalizeOwnedRecording,
   isDedicatedInputDevice,
   normalizeTrackMetadata,
-  publishOwnedRecording,
-  waitForChildClose
+  publishOwnedRecording
 } = require('./owned-audio.js');
+
+const { RATE, FRAME_BYTES, PcmWindows, WavWriter, levels } = require('./pcm.js');
+const { helperPath, isWindowsOutput, parseWindowsOutputs } = require('./windows-loopback');
 
 const app = express();
 const server = http.createServer(app);
@@ -352,79 +355,33 @@ app.post('/api/recordings/:filename/publish', async (req, res) => {
   }
 });
 
-// Transcode / Export Audio Endpoint
-app.get('/api/recordings/:filename/export', (req, res) => {
-  const filename = req.params.filename;
-  if (!isValidFilename(filename)) {
-    return res.status(400).json({ error: 'Invalid filename' });
+// Browser downloads use the same encoder and naming rules as desktop Save As.
+app.get('/api/recordings/:filename/export', async (req, res) => {
+  const source = req.params.filename;
+  if (!isValidFilename(source)) return res.status(400).json({ error: 'Invalid filename' });
+  let output;
+  try {
+    output = exportPlan(source, req.query);
+  } catch (error) {
+    return res.status(400).json({ error: error.message });
   }
-
-  const filePath = path.join(RECORDINGS_DIR, filename);
-  if (!fs.existsSync(filePath)) {
-    return res.status(404).json({ error: 'File not found' });
+  const controller = new AbortController();
+  res.once('close', () => { if (!res.writableFinished) controller.abort(); });
+  try {
+    await withExport({
+      recordingsDir: RECORDINGS_DIR, output, metadata: getRecordingMetadata(source), signal: controller.signal
+    }, async (file, size) => {
+      res.attachment(output.filename);
+      res.setHeader('Content-Type', output.mime);
+      res.setHeader('Content-Length', size);
+      res.setHeader('Cache-Control', 'no-store');
+      await pipeline(fs.createReadStream(file), res);
+    });
+  } catch (err) {
+    if (controller.signal.aborted || res.headersSent) return;
+    if (err.code === 'ENOENT') return res.status(404).json({ error: 'Recording not found.' });
+    res.status(500).json({ error: err.code ? 'Unable to read or export the recording.' : err.message });
   }
-
-  const format = String(req.query.format || 'mp3').toLowerCase();
-  const allowedBitrates = new Set(['320k', '256k', '192k', '128k']);
-  const requestedBitrate = String(req.query.bitrate || '320k').toLowerCase();
-  const bitrate = allowedBitrates.has(requestedBitrate) ? requestedBitrate : '320k';
-  const baseName = filename.replace(/\.[^/.]+$/, '');
-  const meta = getRecordingMetadata(filename);
-
-  const formatConfig = {
-    mp3: { codec: 'libmp3lame', ext: 'mp3', mime: 'audio/mpeg' },
-    flac: { codec: 'flac', ext: 'flac', mime: 'audio/flac' },
-    aac: { codec: 'aac', ext: 'm4a', mime: 'audio/mp4' },
-    ogg: { codec: 'libvorbis', ext: 'ogg', mime: 'audio/ogg' },
-    wav: { codec: 'pcm_s16le', ext: 'wav', mime: 'audio/wav' }
-  };
-
-  if (!Object.hasOwn(formatConfig, format)) {
-    return res.status(400).json({ error: 'Unsupported export format' });
-  }
-
-  const target = formatConfig[format];
-  const outFilename = `${baseName.replace(/["\\]/g, '')}.${target.ext}`;
-
-  res.setHeader('Content-Disposition', `attachment; filename="${outFilename}"`);
-  res.setHeader('Content-Type', target.mime);
-
-  const ffmpegArgs = ['-i', filePath];
-
-  if (meta.title) ffmpegArgs.push('-metadata', `title=${meta.title}`);
-  if (meta.artist) ffmpegArgs.push('-metadata', `artist=${meta.artist}`);
-  if (meta.notes) ffmpegArgs.push('-metadata', `comment=${meta.notes}`);
-  if (Array.isArray(meta.tags) && meta.tags.length > 0) {
-    ffmpegArgs.push('-metadata', `genre=${meta.tags.join(', ')}`);
-  }
-
-  if (target.codec === 'libmp3lame') {
-    ffmpegArgs.push('-c:a', 'libmp3lame', '-b:a', bitrate, '-f', 'mp3', '-');
-  } else if (target.codec === 'flac') {
-    ffmpegArgs.push('-c:a', 'flac', '-f', 'flac', '-');
-  } else if (target.codec === 'aac') {
-    ffmpegArgs.push('-c:a', 'aac', '-b:a', bitrate, '-f', 'adts', '-');
-  } else if (target.codec === 'libvorbis') {
-    ffmpegArgs.push('-c:a', 'libvorbis', '-q:a', '6', '-f', 'ogg', '-');
-  } else {
-    ffmpegArgs.push('-c:a', 'pcm_s16le', '-f', 'wav', '-');
-  }
-
-  const ffmpegProc = spawn('ffmpeg', ffmpegArgs);
-  ffmpegProc.stdout.pipe(res);
-
-  ffmpegProc.on('error', (err) => {
-    console.error('FFmpeg export error:', err);
-    if (!res.headersSent) {
-      res.status(500).json({ error: 'Transcoding failed' });
-    }
-  });
-
-  req.on('close', () => {
-    try {
-      ffmpegProc.kill('SIGKILL');
-    } catch (e) {}
-  });
 });
 
 // State management
@@ -446,24 +403,18 @@ for (const [fn, level] of [['log', 'info'], ['warn', 'warn'], ['error', 'error']
 
 let activeMonitorProcess = null;
 let activeMonitorDevice = null;
-let activeRecordingProcess = null;
-let activeRecordingDevice = null;
-let activeRecordingFile = null;
-let recordingStartTime = null;
-let recordingTimer = null;
-let recordedBytes = 0;
+let inputWindows = null;
+let lastMeterTime = 0;
+const pendingSaves = new Set();
+let leadIn = [];
 let activeRecordingContext = null;
 
 // Auto-split / Silence detection configuration & state
-let targetRecordingDevice = null;
 let activeRecordingMetadata = normalizeTrackMetadata();
 let autoSplitEnabled = false;
 let silenceThresholdDb = -45;
 let silenceThresholdLinear = Math.pow(10, -45 / 20);
 let silenceDurationMs = 1000;
-let silenceStartTimestamp = null;
-let isArmedForSound = false;
-let latestLevels = { rmsL: 0, rmsR: 0, peakL: 0, peakR: 0, spectrum: [] };
 
 function getDefaultSource() {
   try {
@@ -538,16 +489,29 @@ function parseWindowsAudioInputDevices(output) {
 }
 
 function listDevicesWindows() {
+  // Playback endpoints and physical inputs are independent. Keep either list
+  // usable if the other backend is missing or a driver fails to enumerate.
+  let outputs = [];
+  try {
+    const r = spawnSync(helperPath(), ['--list'], { encoding: 'utf8', windowsHide: true, timeout: 5000 });
+    if (r.error) throw r.error;
+    if (r.status !== 0) throw new Error(r.stderr || 'Windows playback device scan failed');
+    outputs = parseWindowsOutputs(r.stdout);
+  } catch (err) {
+    dlog('warn', 'Windows output scan:', err.message);
+  }
+  let inputs = [];
   try {
     // FFmpeg 7+ exits 0 on this probe and prints to stderr, so don't rely on a throw
-    const r = spawnSync('ffmpeg', ['-hide_banner', '-f', 'dshow', '-list_devices', 'true', '-i', 'dummy'], { encoding: 'utf8' });
+    const r = spawnSync('ffmpeg', ['-hide_banner', '-f', 'dshow', '-list_devices', 'true', '-i', 'dummy'], { encoding: 'utf8', windowsHide: true, timeout: 5000 });
     if (r.error) throw r.error;
     const output = (r.stderr || '') + (r.stdout || '');
-    return parseWindowsAudioInputDevices(output);
+    inputs = parseWindowsAudioInputDevices(output);
   } catch (err) {
     console.error('Error listing Windows input devices:', err.message);
-    return [];
   }
+  if (outputs.some(d => d.isDefault)) inputs.forEach(d => { d.isDefault = false; });
+  return [...outputs, ...inputs];
 }
 
 function listDevices() {
@@ -558,36 +522,37 @@ function listDevices() {
   }
 }
 
+function recordingInfo(file, meta) {
+  const filePath = path.join(RECORDINGS_DIR, file);
+  const stats = fs.statSync(filePath);
+  const durationSeconds = typeof meta.durationSeconds === 'number'
+    ? meta.durationSeconds
+    : (file.toLowerCase().endsWith('.wav') ? readWavDurationSeconds(filePath, stats.size) : null);
+
+  return {
+    filename: file,
+    sizeBytes: stats.size,
+    durationSeconds,
+    createdAt: stats.birthtimeMs || stats.mtimeMs,
+    path: `/recordings/${file}`,
+    title: meta.title || file.replace(/\.[^/.]+$/, '').replace(/_/g, ' '),
+    artist: meta.artist || 'Unknown Artist',
+    tags: meta.tags || [],
+    notes: meta.notes || '',
+    favorite: Boolean(meta.favorite),
+    sourceKind: meta.sourceKind || 'unknown',
+    publishEligible: meta.sourceKind === 'owned_input'
+  };
+}
+
 function getRecordingsList() {
   try {
     const files = fs.readdirSync(RECORDINGS_DIR);
     const metaMap = loadAllMetadata();
 
     return files
-      .filter(file => file.endsWith('.wav') || file.endsWith('.mp3') || file.endsWith('.flac'))
-      .map(file => {
-        const filePath = path.join(RECORDINGS_DIR, file);
-        const stats = fs.statSync(filePath);
-        const meta = metaMap[file] || {};
-        const durationSeconds = typeof meta.durationSeconds === 'number'
-          ? meta.durationSeconds
-          : (file.toLowerCase().endsWith('.wav') ? readWavDurationSeconds(filePath, stats.size) : null);
-
-        return {
-          filename: file,
-          sizeBytes: stats.size,
-          durationSeconds,
-          createdAt: stats.birthtimeMs || stats.mtimeMs,
-          path: `/recordings/${file}`,
-          title: meta.title || file.replace(/\.[^/.]+$/, '').replace(/_/g, ' '),
-          artist: meta.artist || 'Unknown Artist',
-          tags: meta.tags || [],
-          notes: meta.notes || '',
-          favorite: Boolean(meta.favorite),
-          sourceKind: meta.sourceKind || 'unknown',
-          publishEligible: meta.sourceKind === 'owned_input'
-        };
-      })
+      .filter(file => !file.startsWith('.') && /\.(wav|mp3|flac)$/i.test(file))
+      .map(file => recordingInfo(file, metaMap[file] || {}))
       .sort((a, b) => b.createdAt - a.createdAt);
   } catch (err) {
     console.error('Error listing recordings:', err.message);
@@ -596,13 +561,13 @@ function getRecordingsList() {
 }
 
 function stopMonitoring() {
-  if (activeMonitorProcess) {
-    try {
-      activeMonitorProcess.kill('SIGTERM');
-    } catch (e) {}
-    activeMonitorProcess = null;
-  }
+  const monitor = activeMonitorProcess;
+  activeMonitorProcess = null;
   activeMonitorDevice = null;
+  inputWindows = null;
+  if (monitor) {
+    try { monitor.kill('SIGTERM'); } catch (_error) {}
+  }
 }
 
 function computeSpectrum(slice, frameSize) {
@@ -630,274 +595,214 @@ function computeSpectrum(slice, frameSize) {
 }
 
 function startMonitoring(device) {
-  stopMonitoring();
   const inputDevice = assertCaptureDevice(device);
-  const processSpec = buildCaptureProcessSpec({
-    platform: os.platform(),
-    device: inputDevice,
-    outputPath: '-',
-    sampleRate: 16000
+  if (activeMonitorProcess && activeMonitorDevice === inputDevice) return;
+  if (activeRecordingContext || autoSplitEnabled) throw new Error('Stop recording before changing the audio source');
+  stopMonitoring();
+  const spec = buildCaptureProcessSpec({
+    platform: os.platform(), device: inputDevice, outputPath: '-', sampleRate: RATE
   });
-  dlog('info', 'monitor spawn:', processSpec.command, processSpec.args.join(' '));
-  const monitorProcess = spawn(processSpec.command, processSpec.args);
+  dlog('info', 'capture input:', spec.command, spec.args.join(' '));
+  const child = spawn(spec.command, spec.args, { windowsHide: true });
+  activeMonitorProcess = child;
   activeMonitorDevice = inputDevice;
-  activeMonitorProcess = monitorProcess;
-
-  let buffer = Buffer.alloc(0);
-
-  monitorProcess.stdout.on('data', (chunk) => {
-    buffer = Buffer.concat([buffer, chunk]);
-    const frameSize = 4; // 16-bit stereo
-    const chunkSize = 512 * frameSize; // 512 samples
-
-    while (buffer.length >= chunkSize) {
-      const slice = buffer.slice(0, chunkSize);
-      buffer = buffer.slice(chunkSize);
-
-      let maxL = 0;
-      let maxR = 0;
-      let sumSqL = 0;
-      let sumSqR = 0;
-      const sampleCount = slice.length / frameSize;
-
-      for (let i = 0; i < slice.length; i += frameSize) {
-        const valL = slice.readInt16LE(i);
-        const valR = slice.readInt16LE(i + 2);
-
-        const normL = valL / 32768.0;
-        const normR = valR / 32768.0;
-
-        sumSqL += normL * normL;
-        sumSqR += normR * normR;
-
-        if (Math.abs(normL) > maxL) maxL = Math.abs(normL);
-        if (Math.abs(normR) > maxR) maxR = Math.abs(normR);
-      }
-
-      const rmsL = Math.sqrt(sumSqL / sampleCount);
-      const rmsR = Math.sqrt(sumSqR / sampleCount);
-      const spectrum = computeSpectrum(slice, frameSize);
-
-      latestLevels = { rmsL, rmsR, peakL: maxL, peakR: maxR, spectrum };
-
-      const maxRms = Math.max(rmsL, rmsR);
-
-      if (autoSplitEnabled && Date.now() - lastSplitLog >= 1000) {
-        lastSplitLog = Date.now();
-        dlog('debug', `autosplit level=${(20 * Math.log10(maxRms || 1e-9)).toFixed(1)}dB threshold=${silenceThresholdDb}dB recording=${!!activeRecordingProcess} armed=${isArmedForSound} silentMs=${silenceStartTimestamp ? Date.now() - silenceStartTimestamp : 0}`);
-      }
-
-      if (autoSplitEnabled) {
-        if (activeRecordingProcess) {
-          if (maxRms < silenceThresholdLinear) {
-            if (!silenceStartTimestamp) {
-              silenceStartTimestamp = Date.now();
-            } else if (Date.now() - silenceStartTimestamp >= silenceDurationMs) {
-              console.log(`Silence detected for ${silenceDurationMs}ms. Auto-stopping current recording.`);
-              void stopRecording();
-              isArmedForSound = true;
-              silenceStartTimestamp = null;
-              broadcastStatus();
-            }
-          } else {
-            silenceStartTimestamp = null;
-          }
-        } else if (isArmedForSound) {
-          if (maxRms >= silenceThresholdLinear) {
-            console.log(`Sound detected above ${silenceThresholdDb}dB. Auto-starting new recording.`);
-            isArmedForSound = false;
-            void startRecording(targetRecordingDevice, activeRecordingMetadata);
-          }
-        }
-      }
-
-      broadcast({
-        type: 'levels',
-        data: {
-          peakL: maxL,
-          peakR: maxR,
-          rmsL: rmsL,
-          rmsR: rmsR,
-          spectrum: spectrum
-        }
-      });
-    }
+  inputWindows = new PcmWindows(processSamples);
+  lastMeterTime = 0;
+  child.stdout.on('data', chunk => {
+    if (child === activeMonitorProcess) inputWindows.push(chunk);
   });
-
-  monitorProcess.on('close', () => {
-    if (activeMonitorProcess === monitorProcess) {
-      activeMonitorProcess = null;
-      activeMonitorDevice = null;
-      broadcastStatus();
-    }
+  let reason = '';
+  child.stderr.on('data', chunk => {
+    reason = (reason + chunk.toString()).slice(-600);
+    if (child === activeMonitorProcess) dlog('warn', 'Audio input:', reason.trim());
   });
-
-  monitorProcess.on('error', (error) => {
-    console.error('Audio input monitor failed:', error.message);
-    broadcast({ type: 'error', data: { message: 'Unable to monitor the selected audio input' } });
+  const lostInput = () => {
+    if (child !== activeMonitorProcess) return;
+    void stopRecording();
+    stopMonitoring();
+    broadcastStatus();
+    const message = isWindowsOutput(inputDevice)
+      ? 'Windows output capture stopped. Check that the speakers are connected and available, then choose Rescan.'
+      : 'Audio input stopped. Check the device and available recording software.';
+    broadcast({ type: 'error', data: { message } });
+  };
+  child.once('error', err => {
+    console.error('Audio input failed:', err.message);
+    lostInput();
   });
-  monitorProcess.stderr.on('data', () => {});
+  child.stdout.once('error', lostInput);
+  child.stderr.once('error', lostInput);
+  child.once('close', lostInput);
+  broadcastStatus();
 }
 
-async function finishRecordingContext(context, code, signal) {
-  if (context.forceKillTimer) clearTimeout(context.forceKillTimer);
-  if (context.timer) clearInterval(context.timer);
-
-  let result = null;
-  try {
-    // pw-record exits 1 after a requested SIGINT stop; the WAV validation below is the real check
-    if (context.spawnError) throw context.spawnError;
-    if (code !== 0 && !context.stopRequested) {
-      throw new Error(`Capture process exited before finalization (code ${code}, signal ${signal || 'none'})`);
+function startTake() {
+  const id = crypto.randomBytes(4).toString('hex');
+  const tempPath = path.join(STAGING_DIR, `${crypto.randomBytes(12).toString('hex')}.wav`);
+  const context = {
+    id, tempPath, device: activeMonitorDevice, metadata: activeRecordingMetadata,
+    filename: createTrackFilename({ ...activeRecordingMetadata, id }),
+    startedAt: Date.now(), lastSecond: 0, silentFrames: 0
+  };
+  context.writer = new WavWriter(tempPath, activeMonitorProcess.stdout, () => {
+    if (activeRecordingContext === context) {
+      autoSplitEnabled = false;
+      void sealTake();
     }
-    const elapsedSeconds = Math.max(1, Math.round((Date.now() - context.startedAt) / 1000));
-    result = await finalizeOwnedRecording({
+  });
+  activeRecordingContext = context;
+  for (const samples of leadIn) context.writer.write(samples);
+  leadIn = [];
+  broadcastStatus();
+}
+
+function processSamples(samples) {
+  const meter = levels(samples);
+  const rms = Math.max(meter.rmsL, meter.rmsR);
+  const loud = rms >= silenceThresholdLinear;
+  const now = Date.now();
+  if (autoSplitEnabled && now - lastSplitLog >= 1000) {
+    lastSplitLog = now;
+    const silent = activeRecordingContext?.silentFrames || 0;
+    dlog('debug', `autosplit level=${(20 * Math.log10(rms || 1e-9)).toFixed(1)}dB threshold=${silenceThresholdDb}dB recording=${!!activeRecordingContext} silentMs=${Math.round(1000 * silent / RATE)}`);
+  }
+
+  try {
+    if (autoSplitEnabled && !activeRecordingContext) {
+      if (loud) {
+        startTake();
+      } else {
+        // Keep up to 100 ms from the armed period for soft attacks.
+        if (leadIn.length === 10) leadIn.shift();
+        leadIn.push(Buffer.from(samples));
+      }
+    }
+    const take = activeRecordingContext;
+    if (take) {
+      // This includes the window that first crossed the threshold.
+      take.writer.write(samples);
+      const seconds = Math.floor(take.writer.bytes / (RATE * FRAME_BYTES));
+      if (seconds !== take.lastSecond) {
+        take.lastSecond = seconds;
+        broadcast({ type: 'recording_progress', data: {
+          filename: take.filename, durationSeconds: seconds, sizeBytes: 44 + take.writer.bytes
+        } });
+      }
+      if (autoSplitEnabled) {
+        take.silentFrames = loud ? 0 : take.silentFrames + samples.length / FRAME_BYTES;
+        if (take.silentFrames >= Math.ceil(RATE * silenceDurationMs / 1000)) void sealTake();
+      }
+    }
+  } catch (err) {
+    autoSplitEnabled = false;
+    leadIn = [];
+    void sealTake();
+    broadcastStatus();
+    broadcast({ type: 'error', data: { message: `Recording stopped: ${err.message}` } });
+  }
+
+  if (now - lastMeterTime >= 30) {
+    lastMeterTime = now;
+    broadcast({ type: 'levels', data: { ...meter, spectrum: computeSpectrum(samples, FRAME_BYTES) } });
+  }
+}
+
+function flushInput() {
+  // During disk backpressure the pipe can already hold unprocessed samples.
+  // Read the queued length explicitly. An unbounded read can consume the
+  // next buffer as well and defer the rest to the next tick on Node 22/24.
+  // The existing data listener receives each read even when paused.
+  const input = activeMonitorProcess?.stdout;
+  while (input?.readableLength) {
+    if (input.read(input.readableLength) === null) break;
+  }
+  inputWindows?.flush();
+}
+
+function startRecording(params) {
+  const device = assertCaptureDevice(params.device);
+  if (activeRecordingContext || autoSplitEnabled) throw new Error('A recording session is already active');
+  startMonitoring(device);
+  // Discard any partial meter window from before Record was pressed.
+  flushInput();
+  activeRecordingMetadata = normalizeTrackMetadata(params);
+  leadIn = [];
+  autoSplitEnabled = !!params.autoSplitEnabled;
+  if (autoSplitEnabled) {
+    const threshold = Number(params.silenceThresholdDb);
+    const duration = Number(params.silenceDurationMs);
+    silenceThresholdDb = Number.isFinite(threshold) ? Math.min(-25, Math.max(-60, threshold)) : -45;
+    silenceDurationMs = Number.isFinite(duration) ? Math.min(5000, Math.max(500, duration)) : 1000;
+    silenceThresholdLinear = Math.pow(10, silenceThresholdDb / 20);
+    broadcastStatus();
+  } else {
+    startTake();
+  }
+}
+
+async function finishRecordingContext(context) {
+  if (!context.writer.bytes) {
+    broadcast({ type: 'error', data: { message: 'No audio received before Stop. No file was created.' } });
+    return null;
+  }
+  try {
+    await context.writer.finish();
+    const durationSeconds = Math.max(1, Math.round(context.writer.bytes / (RATE * FRAME_BYTES)));
+    let metadata;
+    const result = await finalizeOwnedRecording({
       tempPath: context.tempPath,
       recordingsDir: RECORDINGS_DIR,
       ...context.metadata,
       id: context.id,
       device: context.device,
       capturedAt: new Date(context.startedAt).toISOString(),
-      persistMetadata(filename, metadata) {
-        return updateRecordingMetadata(filename, {
-          ...metadata,
-          durationSeconds: elapsedSeconds
-        });
+      persistMetadata(filename, info) {
+        metadata = updateRecordingMetadata(filename, { ...info, durationSeconds });
       }
     });
     if (result.stagingCleanupPending) {
-      console.warn(`Finalized recording saved, but its staging path was preserved for recovery at ${context.tempPath}`);
+      console.warn(`Staging path preserved for recovery at ${context.tempPath}`);
     }
-    broadcast({
-      type: 'recording_complete',
-      data: {
-        filename: result.filename,
-        sizeBytes: result.sizeBytes,
-        durationSeconds: elapsedSeconds,
-        sourceKind: sourceKindForDevice(context.device)
-      }
-    });
+    const track = recordingInfo(result.filename, metadata);
+    // A single new take must not scan thousands of WAVs on the input thread.
+    broadcast({ type: 'recording_complete', data: {
+      filename: result.filename, sizeBytes: result.sizeBytes, durationSeconds,
+      sourceKind: track.sourceKind, track
+    } });
+    return result;
   } catch (error) {
     console.error('Recording finalization failed:', error.message);
     console.error(`Staging data, if still present, was preserved for recovery at ${context.tempPath}`);
-    broadcast({
-      type: 'error',
-      data: { message: `Recording was not saved: ${error.message}` }
-    });
-  } finally {
-    if (activeRecordingContext === context) {
-      activeRecordingContext = null;
-      activeRecordingProcess = null;
-      activeRecordingDevice = null;
-      activeRecordingFile = null;
-      recordingStartTime = null;
-      recordingTimer = null;
-      if (!isArmedForSound) {
-        targetRecordingDevice = null;
-        autoSplitEnabled = false;
-      }
-    }
-    broadcastStatus();
-    broadcast({ type: 'recordings_list', data: getRecordingsList() });
+    broadcast({ type: 'error', data: { message: `Recording was not saved: ${error.message}` } });
+    return null;
   }
-  return result;
 }
 
-async function startRecording(device, metadata = {}) {
-  const inputDevice = assertCaptureDevice(device);
-  if (activeRecordingContext) {
-    await stopRecording();
-  }
-  if (activeMonitorDevice !== inputDevice) {
-    startMonitoring(inputDevice);
-  }
-
-  const normalizedMetadata = normalizeTrackMetadata(metadata);
-  const id = crypto.randomBytes(4).toString('hex');
-  const filename = createTrackFilename({ ...normalizedMetadata, id });
-  const tempPath = path.join(STAGING_DIR, `${crypto.randomBytes(12).toString('hex')}.wav`);
-  const processSpec = buildCaptureProcessSpec({
-    platform: os.platform(),
-    device: inputDevice,
-    outputPath: tempPath,
-    sampleRate: 44100
-  });
-  dlog('info', 'record spawn:', processSpec.command, processSpec.args.join(' '));
-  const captureProcess = spawn(processSpec.command, processSpec.args);
-  const context = {
-    process: captureProcess,
-    device: inputDevice,
-    metadata: normalizedMetadata,
-    id,
-    filename,
-    tempPath,
-    startedAt: Date.now(),
-    stopRequested: false,
-    spawnError: null,
-    timer: null,
-    forceKillTimer: null,
-    completion: null
-  };
-
-  activeRecordingContext = context;
-  activeRecordingProcess = captureProcess;
-  activeRecordingDevice = inputDevice;
-  activeRecordingFile = filename;
-  recordingStartTime = context.startedAt;
-  recordedBytes = 0;
-
-  captureProcess.stderr.on('data', data => {
-    console.error('Recording stderr:', data.toString());
-  });
-  context.completion = waitForChildClose(captureProcess).then(({ code, signal, spawnError }) => {
-    context.spawnError = spawnError;
-    return finishRecordingContext(context, code, signal);
-  });
-
-  context.timer = setInterval(() => {
-    if (fs.existsSync(tempPath)) {
-      recordedBytes = fs.statSync(tempPath).size;
-    }
-    broadcast({
-      type: 'recording_progress',
-      data: {
-        filename: context.filename,
-        durationSeconds: Math.floor((Date.now() - context.startedAt) / 1000),
-        sizeBytes: recordedBytes
-      }
-    });
-  }, 1000);
-  recordingTimer = context.timer;
-
+function sealTake() {
+  const context = activeRecordingContext;
+  if (!context) return;
+  activeRecordingContext = null;
+  const completion = finishRecordingContext(context);
+  pendingSaves.add(completion);
   broadcastStatus();
-  return context;
+  completion.finally(() => {
+    pendingSaves.delete(completion);
+    broadcastStatus();
+  });
+  return completion;
 }
 
 async function stopRecording() {
-  const context = activeRecordingContext;
-  if (!context) return null;
-  if (!context.stopRequested) {
-    context.stopRequested = true;
-    try {
-      if (isWindows && context.process.stdin && context.process.stdin.writable) {
-        context.process.stdin.write('q\n');
-      } else {
-        context.process.kill('SIGINT');
-      }
-    } catch (_error) {
-      context.process.kill('SIGTERM');
-    }
-    context.forceKillTimer = setTimeout(() => {
-      if (activeRecordingContext === context) {
-        try {
-          context.process.kill('SIGKILL');
-        } catch (_error) {}
-      }
-    }, 5000);
-    context.forceKillTimer.unref();
+  if (activeRecordingContext || autoSplitEnabled) flushInput();
+  autoSplitEnabled = false;
+  leadIn = [];
+  if (activeRecordingContext) {
+    sealTake();
+  } else {
     broadcastStatus();
   }
-  return context.completion;
+  const results = await Promise.all(pendingSaves);
+  return results.at(-1) || null;
 }
 
 function broadcast(message) {
@@ -909,24 +814,23 @@ function broadcast(message) {
   });
 }
 
+function recordingStatus() {
+  const take = activeRecordingContext;
+  const state = take ? 'recording' : autoSplitEnabled ? 'armed' : pendingSaves.size ? 'finalizing' : 'idle';
+  return {
+    monitoring: !!activeMonitorProcess,
+    monitoringDevice: activeMonitorDevice,
+    recording: state !== 'idle',
+    recordingState: state,
+    recordingDevice: state === 'idle' ? null : activeMonitorDevice,
+    recordingFile: take?.filename || null,
+    recordingStartTime: take?.startedAt || null,
+    autoSplitEnabled, silenceThresholdDb, silenceDurationMs
+  };
+}
+
 function broadcastStatus() {
-  broadcast({
-    type: 'status',
-    data: {
-      monitoring: !!activeMonitorProcess,
-      monitoringDevice: activeMonitorDevice,
-      recording: !!activeRecordingProcess || isArmedForSound,
-      recordingState: activeRecordingContext && activeRecordingContext.stopRequested
-        ? 'finalizing'
-        : (activeRecordingProcess ? 'recording' : (isArmedForSound ? 'armed' : 'idle')),
-      recordingDevice: targetRecordingDevice || activeRecordingDevice,
-      recordingFile: activeRecordingFile,
-      recordingStartTime: recordingStartTime,
-      autoSplitEnabled,
-      silenceThresholdDb,
-      silenceDurationMs
-    }
-  });
+  broadcast({ type: 'status', data: recordingStatus() });
 }
 
 // WebSocket Server Events
@@ -942,23 +846,7 @@ wss.on('connection', (ws) => {
     data: getRecordingsList()
   }));
 
-  ws.send(JSON.stringify({
-    type: 'status',
-    data: {
-      monitoring: !!activeMonitorProcess,
-      monitoringDevice: activeMonitorDevice,
-      recording: !!activeRecordingProcess || isArmedForSound,
-      recordingState: activeRecordingContext && activeRecordingContext.stopRequested
-        ? 'finalizing'
-        : (activeRecordingProcess ? 'recording' : (isArmedForSound ? 'armed' : 'idle')),
-      recordingDevice: targetRecordingDevice || activeRecordingDevice,
-      recordingFile: activeRecordingFile,
-      recordingStartTime: recordingStartTime,
-      autoSplitEnabled,
-      silenceThresholdDb,
-      silenceDurationMs
-    }
-  }));
+  ws.send(JSON.stringify({ type: 'status', data: recordingStatus() }));
 
   ws.on('message', async (messageText) => {
     try {
@@ -975,58 +863,19 @@ wss.on('connection', (ws) => {
         case 'start_monitoring':
           if (msg.params && msg.params.device) {
             startMonitoring(msg.params.device);
-            broadcastStatus();
           }
           break;
 
         case 'stop_monitoring':
-          stopMonitoring();
+          if (!activeRecordingContext && !autoSplitEnabled) stopMonitoring();
           broadcastStatus();
           break;
 
         case 'start_recording':
-          if (msg.params && msg.params.device) {
-            targetRecordingDevice = assertCaptureDevice(msg.params.device);
-            activeRecordingMetadata = normalizeTrackMetadata({
-              artist: msg.params.artist,
-              title: msg.params.title
-            });
-            autoSplitEnabled = !!msg.params.autoSplitEnabled;
-
-            if (autoSplitEnabled) {
-              const requestedThreshold = Number(msg.params.silenceThresholdDb);
-              const requestedDuration = Number(msg.params.silenceDurationMs);
-              silenceThresholdDb = Number.isFinite(requestedThreshold)
-                ? Math.min(-25, Math.max(-60, requestedThreshold))
-                : -45;
-              silenceDurationMs = Number.isFinite(requestedDuration)
-                ? Math.min(5000, Math.max(500, requestedDuration))
-                : 1000;
-              silenceThresholdLinear = Math.pow(10, silenceThresholdDb / 20);
-
-              if (activeMonitorDevice !== targetRecordingDevice) {
-                startMonitoring(targetRecordingDevice);
-              }
-
-              const maxRms = Math.max(latestLevels.rmsL, latestLevels.rmsR);
-              if (maxRms < silenceThresholdLinear) {
-                isArmedForSound = true;
-                silenceStartTimestamp = null;
-                broadcastStatus();
-              } else {
-                isArmedForSound = false;
-                await startRecording(targetRecordingDevice, activeRecordingMetadata);
-              }
-            } else {
-              isArmedForSound = false;
-              await startRecording(targetRecordingDevice, activeRecordingMetadata);
-            }
-          }
+          startRecording(msg.params || {});
           break;
 
         case 'stop_recording':
-          isArmedForSound = false;
-          autoSplitEnabled = false;
           await stopRecording();
           break;
 
@@ -1050,7 +899,7 @@ wss.on('connection', (ws) => {
   });
 
   ws.on('close', () => {
-    if (wss.clients.size === 0) {
+    if (wss.clients.size === 0 && !activeRecordingContext && !autoSplitEnabled) {
       stopMonitoring();
     }
   });

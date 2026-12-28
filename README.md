@@ -1,10 +1,12 @@
 # WaveSentry Pro
 
-**Owned-input recorder, analyzer, transcoder, and safe Auto-KJ Break-Wave handoff**
+**Audio recorder, analyzer, transcoder and Auto-KJ Break-Wave handoff**
 
 WaveSentry records a dedicated microphone, line input, mixer, or USB audio interface on **Linux** (PipeWire) and **Windows** (DirectShow/FFmpeg). It can copy a finalized owned-input WAV into a server-configured Auto-KJ Break-Wave library without deleting the WaveSentry source.
 
-System audio (what your speakers play) can also be recorded: pick a "System audio:" entry in the device list (PipeWire sink monitors on Linux; Stereo Mix / virtual-audio-capturer on Windows). Those takes are tagged `system_loopback` and are never eligible for the Auto-KJ Break-Wave handoff. Only record audio you have the right to record.
+To record what plays through your speakers, open **Select Audio Source** and choose the playback device under **System audio**. Use **Enable Monitor** to check levels and **Start Recording** to save a track. Windows uses WASAPI loopback directly on the selected output. Linux uses PipeWire sink monitors. System recordings are tagged `system_loopback` and excluded from Auto-KJ Break-Wave handoff. Only record audio you have permission to use.
+
+On Windows, the default playback device is selected initially. Choose **Inputs** to use a microphone, line input or mixer. Your explicit choice is remembered. After disconnecting a device, reconnect it and choose **Rescan**, or select a different source. Recording never follows a change of the Windows default device mid-take.
 
 ---
 
@@ -13,9 +15,11 @@ System audio (what your speakers play) can also be recorded: pick a "System audi
 *   **Dedicated-input capture**:
     *   **Linux (PipeWire)**: enumerates `Audio/Source` nodes and records them with `pw-record`.
     *   **Windows (DirectShow)**: enumerates physical/audio-interface inputs and records them with FFmpeg.
+    *   **Windows (WASAPI)**: reads the selected speaker, headphone or display output and converts it to stereo 44.1 kHz PCM. No virtual cable or Stereo Mix driver is needed.
     *   **Live Input Rescan**: rescan connected audio interfaces on the fly without restarting the server.
-*   **Crash-safe recording finalization**:
-    *   Records into a private staging directory, waits for the recorder child process to close, validates the held nonempty WAV, then publishes it with an atomic no-clobber hard link. A staging entry is removed only while it still identifies the file WaveSentry opened; otherwise it is left for recovery.
+*   **Continuous capture and WAV finalization**
+    *   Monitoring and recording share one 44.1 kHz, 16-bit stereo PCM stream. Manual takes and automatic splits each get a fresh WAV writer. WaveSentry finishes the previous file in the background while the input keeps running.
+    *   WaveSentry writes to a private staging directory, fills in the final WAV lengths, verifies the nonempty file, then adds it to the vault with a hard link that cannot overwrite another recording. It keeps staging entries for recovery if it cannot verify their identity.
     *   Uses collision-safe `Artist - Title [short-id].wav` filenames and persists provenance and duration in `.metadata.json`.
 *   **Auto-KJ Break-Wave handoff**:
     *   Copies eligible owned-input WAVs into `BREAK_WAVE_PUBLISH_DIR` and writes an adjacent JSON sidecar.
@@ -25,13 +29,13 @@ System audio (what your speakers play) can also be recorded: pick a "System audi
     *   **16-Band Spectral FFT Analyzer**: Real-time frequency band bars (`32 Hz` – `16 kHz`) with peak hold decay.
 *   **Studio Precision VU Metering**:
     *   Stereo Left & Right level meters with calibrated dB scale markings, peak hold indicators, continuous numerical `-dBFS` readouts (`tabular-nums`), and click-to-reset `CLIP` overload indicators.
-*   **Multi-Format Transcoder Engine**:
-    *   Instant on-the-fly export to **MP3** (up to 320kbps), **FLAC** (lossless), **AAC / M4A**, **OGG Vorbis**, and **WAV** (16-bit PCM), automatically locking bitrate selection when a lossless format is chosen.
+*   **Per-track export**
+    *   Choose **Export** on a vault row or in the player. Edit the suggested name, pick an audio format, and save a separate copy. The original recording and its metadata stay in the vault.
 *   **Track Metadata Studio & Vault Filtering**:
     *   In-app metadata editor for track title, artist, custom tags, session notes, and favorite status (`★`) stored in `.metadata.json` and embedded when using the export/transcode endpoint.
     *   One-click vault filter chips (**All Tracks**, **Favorites ★**, **Break-Wave Eligible**) plus instant keyword/tag search.
 *   **Smart Auto-Split on Silence**:
-    *   Continuous hands-free recording with automatic segment splitting based on customizable dB threshold (`-60 dB` to `-25 dB`) and silence duration (`0.5 s` to `5.0 s`), using non-blocking studio toast notifications so automated sessions are never interrupted by modal browser alerts.
+    *   Choose a threshold (`-60 dB` to `-25 dB`) and silence duration (`0.5 s` to `5.0 s`). The recorder counts audio frames to detect silence and keeps up to 100 ms of quiet lead-in while armed, so soft starts are less likely to get cut off.
 *   **Integrated Vault Audio Player**:
     *   Built-in playback scrubber, speed adjustments (`0.5x`, `0.75x`, `1.0x`, `1.25x`, `1.5x`, `2.0x`), `-5s` / `+5s` transport skip controls, volume slider, and direct export trigger.
 
@@ -59,6 +63,7 @@ System audio (what your speakers play) can also be recorded: pick a "System audi
 *   **Node.js** 22.12+ (CI tests Node 22 and 24)
 *   **FFmpeg** installed on your system PATH (used for DirectShow input recording on Windows and on-the-fly multi-format export)
 *   **PipeWire** (`pw-record`, `pw-dump`, `wpctl`) for Linux
+*   **Windows source builds** use CMake 3.19+ and Visual Studio with Desktop development with C++ and a Windows SDK. The installer includes the native helper.
 
 ### Installation & Run
 
@@ -70,6 +75,9 @@ cd wavesentry
 # Install exactly the reviewed dependency lock
 npm ci
 
+# Windows only, before starting from source
+npm run build:loopback
+
 # Run the web dashboard
 npm start
 
@@ -77,7 +85,20 @@ npm start
 npm run electron
 ```
 
+Run `npm test` for the recorder and export tests. On Windows, `npm run build:win` compiles the helper and builds the installer. On Linux, `npm run build:linux` builds AppImage and Debian packages.
+
 Open your browser at `http://127.0.0.1:3000`. The server and its port probe bind only to IPv4 loopback. Browser API and WebSocket requests are accepted only from the exact `127.0.0.1` or `localhost` origin on the active port.
+
+Keep the recording vault on a filesystem that supports hard links, such as NTFS. The desktop app uses the `recordings` folder in its user data directory. When running the web dashboard from an exFAT drive, set `RECORDINGS_DIR` to an NTFS folder before starting the server.
+
+### Export a track
+
+1. Find your track in **Audio Vault** and choose **Export**. You can search across all tracks, including tracks on other pages.
+2. Edit **File name**. The extension follows your format selection.
+3. Choose **WAV** for uncompressed editing, **FLAC** for lossless compression, or **MP3**, **M4A (AAC)** or **OGG (Vorbis)** for smaller files. The three lossy formats offer 128, 192, 256 and 320 kbps targets.
+4. In the desktop app, choose **Save as…** and select a location outside the vault. In the web dashboard, choose **Download**.
+
+Export always starts from the vault recording. **Rename** edits the title in the vault. **Publish** sends an eligible track to the configured Auto-KJ library.
 
 ### Auto-KJ Break-Wave publish configuration
 
@@ -97,7 +118,7 @@ WaveSentry holds and identity-checks the source file while copying it. Final aud
 
 ## 🧪 Testing
 
-WaveSentry includes a test suite using Node.js native test runner:
+Run the Node.js tests with the command below. The recording tests use generated stereo samples. Install FFmpeg and ffprobe on your PATH to include the five format checks and lossless round trips.
 
 ```bash
 npm test
@@ -109,13 +130,13 @@ npm test
 
 | Endpoint | Method | Description |
 | :--- | :--- | :--- |
-| `/api/devices` | GET | List eligible dedicated audio inputs |
+| `/api/devices` | GET | List audio inputs and available playback outputs |
 | `/api/recordings` | GET | List recorded files enriched with metadata and duration |
 | `/api/integration` | GET | Report whether configured Break-Wave publishing is available |
 | `/api/recordings/:filename` | DELETE | Delete recording and metadata |
 | `/api/recordings/:filename/metadata` | GET / POST | Get or update track title, artist, tags, notes, and favorite state |
 | `/api/recordings/:filename/publish` | POST | Copy an eligible owned-input WAV to the configured Break-Wave directory |
-| `/api/recordings/:filename/export` | GET | Transcode and stream audio (`?format=mp3&bitrate=320k`) |
+| `/api/recordings/:filename/export` | GET | Download a finalized copy (`?name=Session%202&format=mp3&bitrate=320k`) |
 | `/` | WS | Real-time level telemetry, spectrum FFT, status, device rescan, and recording progress |
 
 ---

@@ -34,6 +34,8 @@ let clipTimerR = null;
 // Library state
 let lastRecordingState = 'idle';
 let allRecordings = [];
+const TRACKS_PER_PAGE = 50;
+let vaultPage = 0;
 let activeFilter = 'all'; // 'all', 'favorites', 'eligible'
 let activeTrack = null;
 let activeExportFilename = null;
@@ -57,7 +59,7 @@ window.addEventListener('resize', resizeCanvas);
 setTimeout(resizeCanvas, 60);
 
 function drawStudioGraticule(w, h) {
-  ctx.strokeStyle = 'rgba(148, 163, 184, 0.08)';
+  ctx.strokeStyle = 'rgba(243, 240, 234, 0.12)';
   ctx.lineWidth = 1;
 
   const horizontalSteps = [0.2, 0.5, 0.8];
@@ -112,7 +114,7 @@ function drawOscilloscopeView(w, h, levelL, levelR, advanceHistory) {
 
   // Center 0 dB axis line
   const centerY = Math.round(h / 2) + 0.5;
-  ctx.strokeStyle = 'rgba(34, 211, 238, 0.22)';
+  ctx.strokeStyle = 'rgba(243, 240, 234, 0.35)';
   ctx.lineWidth = 1;
   ctx.beginPath();
   ctx.moveTo(0, centerY);
@@ -121,9 +123,8 @@ function drawOscilloscopeView(w, h, levelL, levelR, advanceHistory) {
 
   const barWidth = w / maxHistory;
   const gradient = ctx.createLinearGradient(0, 0, 0, h);
-  gradient.addColorStop(0, '#38bdf8');
-  gradient.addColorStop(0.5, '#10b981');
-  gradient.addColorStop(1, '#38bdf8');
+  gradient.addColorStop(0, '#f3f0ea');
+  gradient.addColorStop(1, '#f3f0ea');
   ctx.fillStyle = gradient;
 
   for (let i = 0; i < amplitudeHistory.length; i++) {
@@ -144,10 +145,10 @@ function drawSpectrumView(w, h, spectrum, advanceHistory) {
   const barWidth = (w - (numBands + 1) * gap) / numBands;
 
   const gradient = ctx.createLinearGradient(0, h - bottomReserved, 0, 6);
-  gradient.addColorStop(0, '#0ea5e9');
-  gradient.addColorStop(0.65, '#10b981');
-  gradient.addColorStop(0.9, '#f59e0b');
-  gradient.addColorStop(1, '#ef4444');
+  gradient.addColorStop(0, '#f3f0ea');
+  gradient.addColorStop(0.82, '#f3f0ea');
+  gradient.addColorStop(0.92, '#e6b15c');
+  gradient.addColorStop(1, '#e7a19c');
 
   ctx.font = '9px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
   ctx.textAlign = 'center';
@@ -167,16 +168,16 @@ function drawSpectrumView(w, h, spectrum, advanceHistory) {
     }
     const peakY = h - bottomReserved - (spectrumPeaks[i] * usableHeight);
 
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.03)';
+    ctx.fillStyle = 'rgba(243, 240, 234, 0.06)';
     ctx.fillRect(x, 6, barWidth, usableHeight);
 
     ctx.fillStyle = gradient;
     ctx.fillRect(x, y, barWidth, barHeight);
 
-    ctx.fillStyle = '#e2e8f0';
+    ctx.fillStyle = '#f3f0ea';
     ctx.fillRect(x, Math.max(4, peakY - 2), barWidth, 2);
 
-    ctx.fillStyle = 'rgba(148, 163, 184, 0.65)';
+    ctx.fillStyle = 'rgba(243, 240, 234, 0.72)';
     ctx.fillText(FFT_LABELS[i] || '', x + barWidth / 2, h - 4);
   }
 }
@@ -352,7 +353,7 @@ function connectWebSocket() {
 
   ws.onopen = () => {
     document.getElementById('status-dot').className = 'status-dot connected';
-    document.getElementById('status-text').textContent = 'CONNECTED';
+    document.getElementById('status-text').textContent = 'Connected';
     clearTimeout(reconnectTimer);
 
     document.getElementById('device-select').removeAttribute('disabled');
@@ -363,7 +364,7 @@ function connectWebSocket() {
 
   ws.onclose = () => {
     document.getElementById('status-dot').className = 'status-dot idle';
-    document.getElementById('status-text').textContent = 'DISCONNECTED';
+    document.getElementById('status-text').textContent = 'Disconnected';
 
     document.getElementById('device-select').setAttribute('disabled', 'true');
     document.getElementById('monitor-toggle-btn').setAttribute('disabled', 'true');
@@ -409,7 +410,13 @@ function connectWebSocket() {
           document.getElementById('record-size').textContent = formatBytes(msg.data.sizeBytes);
           break;
         case 'recording_complete':
-          showMessage(`Saved owned recording: ${msg.data.filename}`);
+          if (msg.data.track) {
+            allRecordings = allRecordings.filter(rec => rec.filename !== msg.data.filename);
+            allRecordings.unshift(msg.data.track);
+            allRecordings.sort((a, b) => b.createdAt - a.createdAt);
+            renderRecordingsList();
+          }
+          showMessage('Saved ' + msg.data.filename);
           break;
         case 'error':
           showMessage(msg.data && msg.data.message ? msg.data.message : 'Audio operation failed', true);
@@ -421,35 +428,70 @@ function connectWebSocket() {
   };
 }
 
-function populateDevices(devices) {
+const sourcePreference = 'wavesentry.audioSource';
+function rememberedSource() {
+  try { return localStorage.getItem(sourcePreference); } catch { return null; }
+}
+
+function showAudioSource() {
   const select = document.getElementById('device-select');
-  const previousValue = select.value || currentStatus.recordingDevice || currentStatus.monitoringDevice;
-  select.innerHTML = '';
-
-  if (!devices || devices.length === 0) {
-    select.innerHTML = '<option value="" disabled selected>No dedicated audio inputs detected</option>';
-    return;
+  const option = select.selectedOptions[0];
+  const systemAudio = option?.dataset.mode === 'system_loopback';
+  const available = Boolean(select.value);
+  select.title = option?.textContent || '';
+  document.getElementById('source-kind').textContent = !available ? 'Select source' : systemAudio ? 'System audio' : 'Audio input';
+  const tip = document.getElementById('source-tip');
+  if (!available) {
+    tip.textContent = 'Choose a connected source or reconnect the device and click Rescan.';
+  } else if (systemAudio) {
+    tip.textContent = (option.dataset.default ? 'Default output. ' : '') + 'Records everything playing through this output.';
+  } else {
+    tip.textContent = 'Records the selected input. Choose System audio to record speaker output.';
   }
-
-  let matchedPrevious = false;
-  devices.forEach(dev => {
-    const opt = document.createElement('option');
-    const id = dev.id || dev.name;
-    opt.value = id;
-    opt.textContent = `${dev.description}${dev.isDefault ? ' (Default)' : ''}`;
-    if (previousValue && id === previousValue) {
-      opt.selected = true;
-      matchedPrevious = true;
-    } else if (!previousValue && dev.isDefault) {
-      opt.selected = true;
-    }
-    select.appendChild(opt);
-  });
-
-  if (!matchedPrevious && !select.value && select.options.length > 0) {
-    select.options[0].selected = true;
+  if (!currentStatus.recording && ws?.readyState === WebSocket.OPEN) {
+    document.getElementById('record-btn').disabled = !available;
+    document.getElementById('monitor-toggle-btn').disabled = !available && !currentStatus.monitoring;
   }
 }
+
+function populateDevices(devices = []) {
+  const select = document.getElementById('device-select');
+  const previous = currentStatus.recordingDevice || currentStatus.monitoringDevice || select.value || rememberedSource();
+  select.replaceChildren();
+  const preferred = devices.find(d => d.isDefault) || devices[0];
+  for (const type of ['output', 'input']) {
+    const group = document.createElement('optgroup');
+    group.label = type === 'output' ? 'System audio' : 'Inputs';
+    for (const dev of devices.filter(d => d.type === type)) {
+      const opt = document.createElement('option');
+      opt.value = dev.id || dev.name;
+      opt.textContent = dev.description.replace(/^System audio: /, '');
+      opt.dataset.mode = dev.captureMode;
+      if (dev.isDefault) opt.dataset.default = 'yes';
+      group.appendChild(opt);
+    }
+    if (group.childElementCount) select.appendChild(group);
+  }
+  // Losing the selected output must never silently arm a microphone.
+  select.value = previous || preferred?.id || preferred?.name || '';
+  if (!select.value) {
+    const placeholder = new Option(devices.length ? 'Previous source unavailable' : 'No audio devices detected', '');
+    placeholder.disabled = true;
+    select.prepend(placeholder);
+    select.value = '';
+  }
+  showAudioSource();
+}
+
+document.getElementById('device-select').addEventListener('change', event => {
+  const device = event.target.value;
+  if (!device || currentStatus.recording) return;
+  try { localStorage.setItem(sourcePreference, device); } catch { /* Storage can be unavailable. */ }
+  if (currentStatus.monitoring && device !== currentStatus.monitoringDevice && ws?.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ command: 'stop_monitoring' }));
+  }
+  showAudioSource();
+});
 
 function updateStatus(status) {
   currentStatus = status;
@@ -476,9 +518,25 @@ function updateStatus(status) {
     renderAnalyzerFrame(0, 0, latestSpectrum, false);
   }
 
+  monitorBtn.disabled = status.recording;
+  document.getElementById('refresh-devices-btn').disabled = status.recording;
+  for (const id of ['recording-artist', 'recording-title', 'auto-split-toggle', 'silence-threshold', 'silence-duration']) {
+    document.getElementById(id).disabled = status.recording;
+  }
+  if (status.recording && status.recordingState !== 'finalizing') {
+    autoSplitToggle.checked = status.autoSplitEnabled;
+    autoSplitSliders.classList.toggle('collapsed', !status.autoSplitEnabled);
+    if (status.autoSplitEnabled) {
+      thresholdSlider.value = status.silenceThresholdDb;
+      thresholdVal.textContent = status.silenceThresholdDb + ' dB';
+      durationSlider.value = status.silenceDurationMs / 1000;
+      durationVal.textContent = Number(durationSlider.value).toFixed(1) + ' s';
+    }
+  }
   // Sync device select if backend has an active device
   const activeDevice = status.recordingDevice || status.monitoringDevice;
   const deviceSelect = document.getElementById('device-select');
+  deviceSelect.disabled = status.recording;
   if (activeDevice && deviceSelect && Array.from(deviceSelect.options).some(o => o.value === activeDevice)) {
     deviceSelect.value = activeDevice;
   }
@@ -497,35 +555,35 @@ function updateStatus(status) {
       recordBtn.className = 'btn btn-record armed';
       recordBtnText.textContent = 'Armed: Waiting for Sound... (Space to Cancel)';
       recordIndicator.className = 'recording-indicator-pulse armed';
-      if (recordStateLabel) recordStateLabel.textContent = 'ARMED';
+      if (recordStateLabel) recordStateLabel.textContent = 'Armed';
       timerDisplay.className = 'timer-display armed';
       statusDot.className = 'status-dot armed';
-      statusText.textContent = 'ARMED';
+      statusText.textContent = 'Armed';
     } else if (status.recordingState === 'finalizing') {
       recordBtn.className = 'btn btn-record recording';
       recordBtn.disabled = true;
       recordBtnText.textContent = 'Finalizing WAV...';
       recordIndicator.className = 'recording-indicator-pulse';
-      if (recordStateLabel) recordStateLabel.textContent = 'FINALIZING';
+      if (recordStateLabel) recordStateLabel.textContent = 'Finalizing';
       timerDisplay.className = 'timer-display recording';
       statusDot.className = 'status-dot recording';
-      statusText.textContent = 'FINALIZING';
+      statusText.textContent = 'Finalizing';
     } else {
       recordBtn.disabled = false;
       recordBtn.className = 'btn btn-record recording';
       recordBtnText.textContent = 'Stop Recording (Space)';
       recordIndicator.className = 'recording-indicator-pulse active';
-      if (recordStateLabel) recordStateLabel.textContent = 'RECORDING';
+      if (recordStateLabel) recordStateLabel.textContent = 'Recording';
       timerDisplay.className = 'timer-display recording';
       statusDot.className = 'status-dot recording';
-      statusText.textContent = 'RECORDING';
+      statusText.textContent = 'Recording';
     }
   } else {
     recordBtn.disabled = !ws || ws.readyState !== WebSocket.OPEN;
     recordBtn.className = 'btn btn-record';
     recordBtnText.textContent = 'Start Recording (Space)';
     recordIndicator.className = 'recording-indicator-pulse';
-    if (recordStateLabel) recordStateLabel.textContent = 'STANDBY';
+    if (recordStateLabel) recordStateLabel.textContent = 'Standby';
     timerDisplay.className = 'timer-display idle';
     timerDisplay.textContent = '00:00:00';
     document.getElementById('record-size').textContent = '0.00 MB';
@@ -533,13 +591,14 @@ function updateStatus(status) {
     if (ws && ws.readyState === WebSocket.OPEN) {
       if (status.monitoring) {
         statusDot.className = 'status-dot monitoring';
-        statusText.textContent = 'MONITORING';
+        statusText.textContent = 'Monitoring';
       } else {
         statusDot.className = 'status-dot connected';
-        statusText.textContent = 'CONNECTED';
+        statusText.textContent = 'Connected';
       }
     }
   }
+  showAudioSource();
 }
 
 function syncActiveTrackMetadata() {
@@ -575,6 +634,14 @@ function renderRecordingsList() {
     countBadge.textContent = `${filtered.length} ${filtered.length === 1 ? 'track' : 'tracks'}`;
   }
 
+  vaultPage = Math.max(0, Math.min(vaultPage, Math.ceil(filtered.length / TRACKS_PER_PAGE) - 1));
+  const first = vaultPage * TRACKS_PER_PAGE;
+  const last = Math.min(filtered.length, first + TRACKS_PER_PAGE);
+  document.getElementById('vault-pages').classList.toggle('hidden', filtered.length <= TRACKS_PER_PAGE);
+  document.getElementById('page-range').textContent = (first + 1) + '–' + last + ' of ' + filtered.length;
+  document.getElementById('page-newer').disabled = first === 0;
+  document.getElementById('page-older').disabled = last === filtered.length;
+
   if (filtered.length === 0) {
     const emptyMessage = query
       ? 'No matching recordings found'
@@ -585,7 +652,7 @@ function renderRecordingsList() {
       ? 'Try a different search keyword or clear active filters.'
       : (activeFilter === 'favorites'
         ? 'Star any recording in the vault to pin it here.'
-        : 'Owned-input recordings you capture will appear here.');
+        : 'Your recordings will appear here.');
 
     list.innerHTML = `
       <div class="empty-state">
@@ -604,7 +671,7 @@ function renderRecordingsList() {
   }
 
   list.innerHTML = '';
-  filtered.forEach(rec => {
+  filtered.slice(first, last).forEach(rec => {
     const isPlayingThis = activeTrack && activeTrack.filename === rec.filename;
     const item = document.createElement('div');
     item.className = `recording-item ${isPlayingThis ? 'active' : ''}`;
@@ -619,7 +686,7 @@ function renderRecordingsList() {
 
     const sourceBadge = rec.publishEligible
       ? '<span class="source-badge owned" title="Captured from a dedicated owned audio input">OWNED INPUT</span>'
-      : '';
+      : rec.sourceKind === 'system_loopback' ? '<span class="source-badge">SYSTEM AUDIO</span>' : '';
 
     const tagsHtml = (rec.tags || []).map(t => `<span class="track-tag">${escapeHtml(t)}</span>`).join('');
 
@@ -653,14 +720,16 @@ function renderRecordingsList() {
         ${tagsHtml ? `<div class="rec-tags-row">${tagsHtml}</div>` : ''}
       </div>
       <div class="rec-actions-col">
+        <button class="btn-rec-action export-btn" type="button" title="Export a copy" aria-label="Export ${escapeHtml(rec.title || rec.filename)}">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>
+          Export
+        </button>
+        <button class="btn-rec-action rename-btn" type="button">Rename</button>
         <button class="btn-rec-action favorite-btn ${rec.favorite ? 'active' : ''}" type="button" title="${rec.favorite ? 'Remove from Favorites' : 'Mark as Favorite'}">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true"><path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z"/></svg>
         </button>
         <button class="btn-rec-action edit-meta-btn" type="button" title="Edit Metadata &amp; Tags">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34c-.39-.39-1.02-.39-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>
-        </button>
-        <button class="btn-rec-action export-btn" type="button" title="Export / Transcode">
-          <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>
         </button>
         <button class="btn-rec-action publish-btn" type="button" title="${publishTitle}" ${(!rec.publishEligible || !integrationStatus.breakWavePublishConfigured) ? 'disabled' : ''}>
           <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true"><path d="M9 16h6v-6h4l-7-7-7 7h4v6zm-4 2h14v2H5v-2z"/></svg>
@@ -676,6 +745,11 @@ function renderRecordingsList() {
       playTrack(rec);
     });
     item.addEventListener('click', () => playTrack(rec));
+
+    item.querySelector('.rename-btn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      startRename(item, rec);
+    });
 
     item.querySelector('.favorite-btn').addEventListener('click', async (e) => {
       e.stopPropagation();
@@ -711,6 +785,54 @@ function escapeHtml(str) {
   return String(str).replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[m]);
 }
 
+function startRename(item, rec) {
+  const titleEl = item.querySelector('.rec-title');
+  if (!titleEl) return;
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.className = 'custom-input rec-rename-input';
+  input.maxLength = 80;
+  input.value = rec.title || '';
+  input.setAttribute('aria-label', 'New track name');
+  titleEl.replaceWith(input);
+  input.focus();
+  input.select();
+  let done = false;
+  const finish = async (save) => {
+    if (done) return;
+    done = true;
+    const title = input.value.trim();
+    if (!save || !title || title === rec.title) {
+      renderRecordingsList();
+      return;
+    }
+    try {
+      const res = await fetch(`/api/recordings/${encodeURIComponent(rec.filename)}/metadata`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title })
+      });
+      if (!res.ok) throw new Error('Rename failed');
+      rec.title = title;
+      if (activeTrack && activeTrack.filename === rec.filename) {
+        activeTrack.title = title;
+        document.getElementById('player-title').textContent = title;
+      }
+      renderRecordingsList();
+      showMessage(`Renamed to ${title}`);
+    } catch (err) {
+      showMessage(err.message || 'Rename failed', true);
+      renderRecordingsList();
+    }
+  };
+  input.addEventListener('click', (e) => e.stopPropagation());
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') finish(true);
+    if (e.key === 'Escape') finish(false);
+  });
+  input.addEventListener('blur', () => finish(true));
+}
+
 async function toggleFavorite(rec) {
   try {
     const res = await fetch(`/api/recordings/${encodeURIComponent(rec.filename)}/metadata`, {
@@ -732,6 +854,7 @@ document.querySelectorAll('.filter-chip').forEach(btn => {
     document.querySelectorAll('.filter-chip').forEach(b => b.classList.remove('active'));
     btn.classList.add('active');
     activeFilter = btn.dataset.filter || 'all';
+    vaultPage = 0;
     renderRecordingsList();
   });
 });
@@ -763,7 +886,7 @@ function playTrack(rec) {
 
   audio.src = `/recordings/${encodeURIComponent(rec.filename)}`;
   audio.playbackRate = parseFloat(playerSpeed.value) || 1.0;
-  audio.volume = (parseFloat(playerVolume.value) || 80) / 100;
+  audio.volume = Number(playerVolume.value) / 100;
   audio.play().catch(() => {});
   playIcon.classList.add('hidden');
   pauseIcon.classList.remove('hidden');
@@ -833,57 +956,143 @@ audio.addEventListener('ended', () => {
   pauseIcon.classList.add('hidden');
 });
 
-// Export Modal & Smart Bitrate State
-function syncExportBitrateAvailability() {
-  const checked = document.querySelector('input[name="export-format"]:checked');
-  const format = checked ? checked.value : 'mp3';
-  const isLossless = format === 'flac' || format === 'wav';
-  const bitrateSelect = document.getElementById('export-bitrate');
-  const losslessHint = document.getElementById('bitrate-lossless-hint');
-  if (bitrateSelect) bitrateSelect.disabled = isLossless;
-  if (losslessHint) losslessHint.classList.toggle('hidden', !isLossless);
+// Both the player and each vault row export a copy, never a metadata rename.
+const exportDialog = document.getElementById('export-modal');
+const exportForm = document.getElementById('export-form');
+const exportName = document.getElementById('export-name');
+const exportError = document.getElementById('export-error');
+const exportButton = document.getElementById('export-confirm-btn');
+const exportChoices = document.getElementById('export-choices');
+const exportBitrate = document.getElementById('export-bitrate');
+const exportLabel = window.waveSentry ? 'Save as…' : 'Download';
+let exporting = null;
+
+function exportSelection() {
+  return {
+    source: activeExportFilename, name: exportName.value,
+    format: exportForm.elements['export-format'].value, bitrate: exportBitrate.value
+  };
 }
 
-document.querySelectorAll('input[name="export-format"]').forEach(radio => {
-  radio.addEventListener('change', syncExportBitrateAvailability);
-});
+function showExportError(message = '') {
+  exportError.textContent = message;
+  exportError.hidden = !message;
+}
+
+function syncExportBitrateAvailability() {
+  const format = exportSelection().format;
+  const { ext, lossless } = ExportSettings.formats[format];
+  document.getElementById('export-extension').textContent = `.${ext}`;
+  document.getElementById('bitrate-selector-group').classList.toggle('hidden', !!lossless);
+  exportBitrate.disabled = !!exporting || !!lossless;
+  document.getElementById('export-format-hint').textContent = {
+    wav: 'Uncompressed PCM audio. Best for editing.',
+    flac: 'Lossless compression. Keeps the audio detail in a smaller file.',
+    mp3: 'Lossy compression. Compatible with most players.',
+    aac: 'AAC audio in an M4A file. Good for phones and tablets.',
+    ogg: 'Ogg Vorbis audio. A compressed format for compatible players.'
+  }[format];
+}
+
+function setExportBusy(busy) {
+  exportName.disabled = busy;
+  exportChoices.disabled = busy;
+  exportButton.disabled = busy;
+  exportButton.textContent = busy ? 'Exporting…' : exportLabel;
+  exportForm.setAttribute('aria-busy', String(busy));
+  syncExportBitrateAvailability();
+}
 
 function openExportModal(rec) {
+  if (exporting || exportDialog.open) return;
   activeExportFilename = rec.filename;
-  document.getElementById('export-target-filename').textContent = rec.title || rec.filename;
-  syncExportBitrateAvailability();
-  document.getElementById('export-modal').classList.remove('hidden');
+  document.getElementById('export-target-filename').textContent = rec.filename;
+  exportName.value = ExportSettings.suggestedName(rec);
+  showExportError();
+  setExportBusy(false);
+  exportDialog.showModal();
+  exportName.select();
 }
 
-document.getElementById('export-modal-close').addEventListener('click', () => {
-  document.getElementById('export-modal').classList.add('hidden');
+function cancelExport() {
+  if (exporting) {
+    exporting.abort();
+    window.waveSentry?.cancelExport();
+  }
+  exportDialog.close();
+}
+
+exportForm.addEventListener('input', () => showExportError());
+exportChoices.addEventListener('change', syncExportBitrateAvailability);
+exportName.addEventListener('change', () => {
+  exportName.value = exportName.value.trim().replace(/(?:\.(?:wav|flac|mp3|m4a|aac|ogg))+$/i, '');
 });
-document.getElementById('export-cancel-btn').addEventListener('click', () => {
-  document.getElementById('export-modal').classList.add('hidden');
+exportDialog.addEventListener('cancel', event => {
+  event.preventDefault();
+  cancelExport();
 });
+document.getElementById('export-modal-close').addEventListener('click', cancelExport);
+document.getElementById('export-cancel-btn').addEventListener('click', cancelExport);
 
-document.getElementById('export-confirm-btn').addEventListener('click', () => {
-  if (!activeExportFilename) return;
-  const format = document.querySelector('input[name="export-format"]:checked').value;
-  const bitrate = document.getElementById('export-bitrate').value;
+async function downloadExport(settings, output, signal) {
+  const { source, ...query } = settings;
+  const url = `/api/recordings/${encodeURIComponent(source)}/export?${new URLSearchParams(query)}`;
+  const response = await fetch(url, { signal });
+  if (!response.ok) {
+    const result = await response.json().catch(() => ({}));
+    throw new Error(result.error || 'Unable to export this recording.');
+  }
+  const blob = await response.blob();
+  signal.throwIfAborted();
+  if (!blob.size) throw new Error('No audio was exported.');
+  const link = document.createElement('a');
+  const href = URL.createObjectURL(blob);
+  link.href = href;
+  link.download = output.filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(href), 30000);
+}
 
-  const exportUrl = `/api/recordings/${encodeURIComponent(activeExportFilename)}/export?format=${format}&bitrate=${bitrate}`;
-
-  const a = document.createElement('a');
-  a.href = exportUrl;
-  a.download = `${activeExportFilename.replace(/\.[^/.]+$/, '')}.${format === 'aac' ? 'm4a' : format}`;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-
-  document.getElementById('export-modal').classList.add('hidden');
-  showMessage(`Started ${format.toUpperCase()} export for ${activeExportFilename}`);
+exportForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (!activeExportFilename || exporting) return;
+  const settings = exportSelection();
+  let output;
+  try {
+    output = ExportSettings.plan(settings);
+  } catch (error) {
+    showExportError(error.message);
+    exportName.focus();
+    return;
+  }
+  showExportError();
+  const task = new AbortController();
+  exporting = task;
+  setExportBusy(true);
+  try {
+    if (window.waveSentry) {
+      const result = await window.waveSentry.saveTrack(settings);
+      if (result.canceled || task.signal.aborted) return;
+      if (result.error) throw new Error(result.error);
+      showMessage(`Saved ${result.filename}`);
+    } else {
+      await downloadExport(settings, output, task.signal);
+      showMessage(`Download started for ${output.filename}`);
+    }
+    exportDialog.close();
+  } catch (error) {
+    if (!task.signal.aborted) showExportError(error.message || 'Export failed. Try again.');
+  } finally {
+    exporting = null;
+    setExportBusy(false);
+    if (exportDialog.open) exportName.focus();
+  }
 });
 
 document.getElementById('player-export-btn').addEventListener('click', () => {
-  if (activeTrack) {
-    openExportModal(activeTrack);
-  }
+  if (activeTrack) openExportModal(activeTrack);
 });
 
 // Metadata Modal
@@ -1027,7 +1236,15 @@ durationSlider.addEventListener('input', () => {
 });
 
 // Library search & refresh
-document.getElementById('library-search').addEventListener('input', renderRecordingsList);
+function goToVaultPage(page) {
+  vaultPage = page;
+  renderRecordingsList();
+  document.getElementById('recordings-list').scrollTop = 0;
+  document.querySelector('.library-wrapper').scrollTop = 0;
+}
+document.getElementById('page-newer').addEventListener('click', () => goToVaultPage(vaultPage - 1));
+document.getElementById('page-older').addEventListener('click', () => goToVaultPage(vaultPage + 1));
+document.getElementById('library-search').addEventListener('input', () => goToVaultPage(0));
 document.getElementById('refresh-library-btn').addEventListener('click', () => {
   if (ws && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify({ command: 'refresh_recordings' }));
@@ -1038,7 +1255,7 @@ document.getElementById('refresh-library-btn').addEventListener('click', () => {
 document.getElementById('refresh-devices-btn').addEventListener('click', () => {
   if (ws && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify({ command: 'get_devices' }));
-    showMessage('Rescanned physical audio input devices');
+    showMessage('Scanning playback devices and audio inputs');
   }
 });
 
@@ -1047,7 +1264,7 @@ const monitorToggleBtn = document.getElementById('monitor-toggle-btn');
 monitorToggleBtn.addEventListener('click', () => {
   const deviceSelect = document.getElementById('device-select');
   const selectedDevice = deviceSelect.value;
-  if (!selectedDevice || !ws || ws.readyState !== WebSocket.OPEN) return;
+  if ((!selectedDevice && !currentStatus.monitoring) || !ws || ws.readyState !== WebSocket.OPEN) return;
 
   if (currentStatus.monitoring) {
     ws.send(JSON.stringify({ command: 'stop_monitoring' }));
@@ -1065,7 +1282,7 @@ recordBtn.addEventListener('click', toggleRecording);
 function toggleRecording() {
   const deviceSelect = document.getElementById('device-select');
   const selectedDevice = deviceSelect.value;
-  if (!selectedDevice || !ws || ws.readyState !== WebSocket.OPEN) return;
+  if (!ws || ws.readyState !== WebSocket.OPEN || (!selectedDevice && !currentStatus.recording)) return;
 
   if (currentStatus.recording) {
     ws.send(JSON.stringify({ command: 'stop_recording' }));
@@ -1112,6 +1329,9 @@ document.querySelectorAll('.modal-backdrop').forEach(backdrop => {
 
 // Global Keyboard Shortcuts
 window.addEventListener('keydown', (e) => {
+  if (exportDialog.open) return;
+  // Space on a focused Export button should never start or stop a recording.
+  if (e.key === ' ' && e.target.matches?.('.export-btn, #player-export-btn')) return;
   if (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) {
     if (e.key === 'Escape') {
       e.target.blur();
@@ -1147,7 +1367,6 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault();
     shortcutsModal.classList.toggle('hidden');
   } else if (e.key === 'Escape') {
-    document.getElementById('export-modal').classList.add('hidden');
     document.getElementById('metadata-modal').classList.add('hidden');
     deleteModal.classList.add('hidden');
     shortcutsModal.classList.add('hidden');

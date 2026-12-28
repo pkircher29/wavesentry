@@ -1,7 +1,7 @@
 {
   "name": "wavesentry",
-  "version": "1.1.4",
-  "description": "WaveSentry - dedicated owned-audio input recorder with safe Auto-KJ Break-Wave handoff",
+  "version": "1.1.6",
+  "description": "WaveSentry - audio input and system output recorder with Auto-KJ Break-Wave handoff",
   "author": {
     "name": "Paul",
     "email": "pkircher@gmail.com"
@@ -15,8 +15,10 @@
     "start": "node src/server.js",
     "test": "node --test",
     "electron": "electron .",
-    "build": "electron-builder build --win --linux",
-    "build:win": "electron-builder build --win"
+    "build:loopback": "cmake -S native -B native/build -A x64 && cmake --build native/build --config Release",
+    "build": "npm run build:loopback && electron-builder build --win --linux",
+    "build:linux": "electron-builder build --linux",
+    "build:win": "npm run build:loopback && electron-builder build --win"
   },
   "dependencies": {
     "express": "^5.2.1",
@@ -39,6 +41,12 @@
     ],
     "win": {
       "target": "nsis",
+      "extraResources": [
+        {
+          "from": "native/build/Release/WaveSentryLoopback.exe",
+          "to": "WaveSentryLoopback.exe"
+        }
+      ],
       "icon": "public/favicon.ico",
       "signAndEditExecutable": false
     },

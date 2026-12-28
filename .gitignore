@@ -6,3 +6,4 @@ recordings/
 .DS_Store
 *.log
 *.wav
+native/build/
